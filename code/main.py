@@ -17,6 +17,7 @@ from agent.llm import DEFAULT_HOST, DEFAULT_MODEL, LLMClient  # noqa: E402
 from agent.pipeline import plan_case  # noqa: E402
 from agent.schema import HEADER, to_row  # noqa: E402
 from agent.tools import gather_evidence  # noqa: E402
+from agent.trace import write_trace  # noqa: E402
 from agent.verifier import verify_plan  # noqa: E402
 
 DEFAULT_DATASET = CODE_DIR.parent / "dataset"
@@ -37,14 +38,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     rows, failures = [], 0
     for req in requests:
         plan = plan_case(ds, req, client=client)
-        violations = verify_plan(gather_evidence(ds, req), plan,
-                                 excluded_scope_ids=plan.meta["intent"]["excluded_scope_ids"])
+        ev = gather_evidence(ds, req)
+        violations = verify_plan(ev, plan, excluded_scope_ids=plan.meta["intent"]["excluded_scope_ids"])
+        row = None if violations else to_row(plan)
+        write_trace(args.traces_dir, req, ev, plan, row, violations)
         if violations:
             failures += 1
             for v in violations:
                 print(f"{req.case_id} {v.code}: {v.detail}", file=sys.stderr)
             continue
-        rows.append(to_row(plan))
+        rows.append(row)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", newline="", encoding="utf-8") as fh:
@@ -96,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--model", default=DEFAULT_MODEL)
     run.add_argument("--ollama-host", default=DEFAULT_HOST)
     run.add_argument("--cache-dir", type=Path, default=CODE_DIR / "cache")
+    run.add_argument("--traces-dir", type=Path, default=CODE_DIR / "traces")
     run.set_defaults(func=cmd_run)
     bc = sub.add_parser("build-creatives", help="describe media once with the vision model (cached)")
     bc.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)

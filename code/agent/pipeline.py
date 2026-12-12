@@ -2,18 +2,21 @@
 from __future__ import annotations
 
 from agent.allocator import AllocationResult, allocate
+import dataclasses
 from pathlib import Path
 
 from agent.comparisons import analyze_comparisons, propose_test
-from agent.creative import creative_recommendation, load_card, window
+from agent.creative import _COPY_ELEMENT, creative_recommendation, load_card, window
 from agent.data import Dataset, Request
 from agent.intent import build_intent
 from agent.llm import LLMClient
 from agent.metrics import PairMetrics, compute_pair_metrics
 from agent.schema import (
+    to_row,
     AllocationOut, CasePlan, DecisionMetricOut, EvidenceRef, PrimaryOut, SecondaryOut,
 )
 from agent.tools import CaseEvidence, gather_evidence
+from agent.writer import fact_sheet, refine_copy_edit, short_date, write_rationale
 
 
 def _money(x: float) -> str:
@@ -91,22 +94,73 @@ def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: Allocatio
     return refs
 
 
+_OP_WORDS = {"<=": "at or below", "<": "below", ">=": "at or above", ">": "above", "==": "at"}
+
+
+def _words(name: str) -> str:
+    return name.replace("_", " ")
+
+
+def _primary_phrase(p: PairMetrics, outcome: str) -> str:
+    v = p.primary.value
+    if p.primary.name == "cost_per_outcome":
+        return f"{_money(v)} per {outcome}"
+    if p.primary.name == "net_value":
+        return f"{_money(v)} net value"
+    return f"{_num_txt(v)} {outcome}s"
+
+
+def _num_txt(x: float) -> str:
+    return f"{int(x)}" if float(x).is_integer() else f"{x:g}"
+
+
+def _settles(ev: CaseEvidence, p: PairMetrics) -> str | None:
+    dates = [s.settles_on for d in p.delivery_ids for s in [ev.primary_for(d), ev.secondary_for(d)]
+             if s is not None and s.settles_on and getattr(s, "status", "") == "pending"]
+    return short_date(str(max(dates))) if dates else None
+
+
 def _template_rationale(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult) -> str:
+    """Deterministic fallback: decision first, one reason, what was left out and why. Plain words only."""
     req = ev.request
+    outcome = _words(req.success_event)
+    region = lambda sid: (ev.scope(sid).region or ev.scope(sid).country) if ev.scope(sid) else "that market"
     by_key = {(p.ad_id, p.scope_id): p for p in pairs}
-    parts = []
-    for a in result.allocations:
-        p = by_key[(a.ad_id, a.scope_id)]
-        parts.append(f"{_money(a.amount_usd)} to {a.ad_id} in {_scope_label(ev, a.scope_id)} "
-                     f"({p.primary.name} {p.primary.value:g} {p.primary.unit}, {p.secondary.name} "
-                     f"{p.secondary.value:g}%; capped by {a.binding.replace('_', ' ')})")
-    text = ("Fund " + "; ".join(parts) + ".") if parts else "No placement qualifies for funding today."
-    skipped = [f"{s.ad_id} in {_scope_label(ev, s.scope_id)} ({s.reason.replace('_', ' ')})" for s in result.skipped]
-    if skipped:
-        text += " Not funded: " + "; ".join(skipped) + "."
-    text += (f" Every funded placement meets {req.secondary_metric} {req.secondary_operator} "
-             f"{req.secondary_limit_pct:g}%. {_money(result.unallocated_usd)} stays unallocated "
-             f"because no other eligible placement is supported by evidence at {req.as_of}.")
+    limit = f"{_words(req.secondary_metric)} limit ({_OP_WORDS.get(req.secondary_operator, req.secondary_operator)} {req.secondary_limit_pct:g}%)"
+
+    if result.allocations:
+        cpo = req.objective == "cost_per_outcome"
+        funded = [f"{a.ad_id} in {region(a.scope_id)} ({_money(a.amount_usd)} at "
+                  f"{_money(by_key[(a.ad_id, a.scope_id)].primary.value) if cpo else _primary_phrase(by_key[(a.ad_id, a.scope_id)], outcome)})"
+                  for a in result.allocations]
+        unit = f", cost per {outcome}" if cpo else ""
+        text = f"Fund {'; '.join(funded)}{unit}; each stays within the {limit}."
+    else:
+        text = f"Fund nothing today: no eligible placement has a confirmed result within the {limit}."
+
+    eligible = {s.scope_id for s in ev.scopes if s.eligible}
+    left_out = []
+    for s in result.skipped:
+        if s.scope_id not in eligible:
+            continue
+        p = by_key.get((s.ad_id, s.scope_id))
+        where = f"{s.ad_id} in {region(s.scope_id)}"
+        if s.reason == "secondary_fails_limit" and p and p.secondary.value is not None:
+            left_out.append(f"{where} misses the limit at {_num_txt(p.secondary.value)}%")
+        elif s.reason.endswith("_pending") and p:
+            when = _settles(ev, p)
+            left_out.append(f"{where} is still pending{' until ' + when if when else ''}")
+        elif s.reason == "scope_excluded":
+            left_out.append(f"{region(s.scope_id)} is closed for this buy")
+        elif s.reason.endswith("_unavailable"):
+            left_out.append(f"{where} has no usable result yet")
+    left_out = list(dict.fromkeys(left_out))
+    if left_out:
+        text += " Not funded: " + "; ".join(left_out[:3]) + "."
+    if result.unallocated_usd > 0:
+        text += f" {_money(result.unallocated_usd)} stays unallocated because no other eligible placement is supported by the evidence."
+    else:
+        text += " The full budget is committed."
     return text
 
 
@@ -129,6 +183,7 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
     reported = [p for p in pairs if p.scope_id in eligible]   # gold reports eligible scopes only
     comparisons = analyze_comparisons(ev)
     creative_recs: list[dict] = []
+    writer_meta: dict = {}
     if "test_design" in intent.asks:
         proposal = propose_test(ev, pairs, result, intent.test_element, intent.test_change)
         if proposal:
@@ -137,13 +192,17 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
             ev.tool_calls.append({"tool": "get_creative_card", "args": {"ad_id": base, "media_path": ev.ads[base].media_path},
                                   "records": int(card is not None)})
             rec = creative_recommendation(ev, base, proposal["varied"][0], intent.test_change, card)
+            if rec and rec.get("source_id") == base and _COPY_ELEMENT.search(rec["element"]):
+                rec, copy_meta = refine_copy_edit(client, rec, ev.ads[base].ad_copy, req.question)
+                writer_meta["copy_edit"] = copy_meta
             if rec:
                 creative_recs.append(rec)
                 if rec["element"] == "video opening":   # keep the test design consistent with the recommended edit
                     proposal["varied"] = ["opening scene"]
                     proposal["arms"] = [f"current {base} opening", f"{base} opening on the {rec['reference']} shot"]
             comparisons.append(proposal)
-    return CasePlan(
+    template = _template_rationale(ev, pairs, result)
+    plan = CasePlan(
         case_id=req.case_id,
         allocations=[AllocationOut(a.ad_id, a.scope_id, a.amount_usd) for a in result.allocations],
         unallocated_budget_usd=result.unallocated_usd,
@@ -151,7 +210,14 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
         creative_recommendations=creative_recs,
         comparisons=comparisons,
         evidence_refs=_evidence_refs(ev, reported, result, comparisons, creative_recs),
-        rationale=_template_rationale(ev, pairs, result),
-        meta={"intent": intent.to_dict(), "tool_calls": ev.tool_calls,
-              "llm_calls": client.records_since(calls_before) if client else []},
+        rationale=template,
     )
+    # The writer sees only the verified plan; it can change the prose, nothing else.
+    row = to_row(plan)
+    labels = {s.scope_id: s.region or s.country for s in [*ev.scopes, *ev.peer_scopes]}
+    rationale, rationale_meta = write_rationale(client, row, req, template, notes=[template], labels=labels)
+    writer_meta.update(rationale_meta)
+    return dataclasses.replace(plan, rationale=rationale, meta={
+        "intent": intent.to_dict(), "tool_calls": ev.tool_calls, "writer": writer_meta,
+        "fact_sheet": fact_sheet(row, req, [template], labels),
+        "llm_calls": client.records_since(calls_before) if client else []})

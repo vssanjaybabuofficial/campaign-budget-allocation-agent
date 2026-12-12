@@ -3,7 +3,7 @@
 A plan that returns any violation must not be written. Codes:
 OVER_BUDGET, UNALLOCATED_MISMATCH, NON_INTEGER_ALLOCATION, NEGATIVE_ALLOCATION,
 SCOPE_NOT_IN_CASE, SCOPE_INELIGIBLE, SCOPE_EXCLUDED, OVER_SCOPE_CAP, OVER_AD_LIMIT,
-PRIMARY_NOT_CONFIRMED, SECONDARY_NOT_MET, UNKNOWN_SOURCE, METRIC_MISMATCH.
+PRIMARY_NOT_CONFIRMED, SECONDARY_NOT_MET, UNKNOWN_SOURCE, METRIC_MISMATCH, UNGROUNDED_NUMBER.
 """
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from typing import Iterable
 
 from agent.allocator import _ad_limit_usd, candidate_reason
 from agent.metrics import compute_pair_metrics
-from agent.schema import CasePlan
+from agent.schema import CasePlan, to_row
+from agent.writer import ungrounded_numbers
 from agent.tools import CaseEvidence
 
 EPS = 1e-6
@@ -108,6 +109,11 @@ def verify_plan(ev: CaseEvidence, plan: CasePlan, excluded_scope_ids: Iterable[s
     cited |= {r["source_id"] for r in plan.creative_recommendations if r.get("source_id")}
     for sid in sorted(cited - visible):
         out.append(Violation("UNKNOWN_SOURCE", f"{sid} is not in the evidence visible at {ev.request.as_of}"))
+
+    # -- every number in the prose must be one the plan already verified --
+    bad = ungrounded_numbers(plan.rationale, to_row(plan), ev.request)
+    if bad:
+        out.append(Violation("UNGROUNDED_NUMBER", f"rationale uses {sorted(bad)}, not in the verified plan or request"))
 
     # -- reported metrics must match a recompute --
     for m in plan.decision_metrics:

@@ -82,14 +82,14 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 **Files:** `code/agent/creative.py`, `code/main.py`, `code/tests/test_creative.py`
 **Scope:** M
 
-### - [ ] T7: Writer + numeric-grounding verifier + traces
+### - [x] T7: Writer + numeric-grounding verifier + traces
 **Description:** The LLM writes the rationale, finding, reason and detail from the fact sheet. The verifier extracts every number from the prose and requires each to appear in the fact sheet, with one retry and then a template. Every case writes its trace to `code/traces/<case_id>.json`.
 **Acceptance criteria:**
 - [ ] All three Starbucks cases produce complete rows, and every prose number is grounded.
 - [ ] Trap: a writer output with an invented number → rejected, then the template is used.
 - [ ] Each trace has the tool calls, source IDs, intent, fact sheet, LLM tokens and verifier result.
 **Verification:** `pytest code/tests/test_writer_grounding.py`; run the three Starbucks cases, then the evaluator.
-- [ ] (from T6) Pick the copy sentence a test should change by meaning, not word overlap (case_636: "the sentence about verification" is "…check the result…"); the writer has the ad copy and writes the replacement line.
+- [x] (from T6) Pick the copy sentence a test should change by meaning, not word overlap (case_636: "the sentence about verification" is "…check the result…"); the writer has the ad copy and writes the replacement line.
 **Dependencies:** T4, T5, T6
 **Files:** `code/agent/writer.py`, `code/agent/verifier.py`, `code/agent/trace.py`, `code/main.py`
 **Scope:** M
@@ -150,6 +150,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 **Acceptance criteria:**
 - [ ] 88 cards are cached, and a second run makes no LLM calls.
 - [ ] Interrupting and resuming a run gives an identical `output.csv`.
+- [ ] (from T7) Fits the time budget: T7 measured about 15 s per case with the LLM (writer prompt about 2.3k tokens, mostly the evidence list), roughly 2.2 h for 500 cases. Trim the fact sheet and run cases in parallel (Ollama `OLLAMA_NUM_PARALLEL`) so the full run comes in under 2 h.
 **Verification:** run `build-creatives`; run on 50 cases, kill the run, resume, and diff the output.
 **Dependencies:** T10
 **Files:** `code/main.py`, `code/agent/creative.py`, `code/agent/runner.py`

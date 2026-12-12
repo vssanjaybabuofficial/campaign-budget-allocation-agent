@@ -259,6 +259,27 @@ def _check_gold(v: CaseVerdict, cells: dict[str, list], unallocated: float | Non
               f"allocations differ from the worked plan {_alloc_key(gold_alloc)} / {gold_row['unallocated_budget_usd']}")
 
 
+_REC_ID = re.compile(r"\b[a-z]+(?:-[a-z]+)*_\d+\b")
+_NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+_DATE_OR_TS = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:,\s*\d{4})?\b"
+                         r"|\b\d{1,2}:\d{2}(?:\.\d+)?\b")
+
+
+def _numbers(text: str) -> set[float]:
+    return {round(float(m.replace(",", "")), 2)
+            for m in _NUMBER.findall(_DATE_OR_TS.sub(" ", _REC_ID.sub(" ", text or "")))}
+
+
+def _check_grounding(v: CaseVerdict, request_row: dict[str, str], pred_row: dict[str, str]) -> None:
+    """Independent check: numbers in the prose must appear in the structured row or the request."""
+    source = " ".join(val for k, val in pred_row.items() if k != "rationale") + " " + " ".join(request_row.values())
+    allowed = _numbers(source) | {0.0}
+    allowed |= {round(n, 1) for n in allowed} | {float(round(n)) for n in allowed if n >= 1 and n == round(n, 1)}
+    bad = sorted(n for n in _numbers(pred_row.get("rationale", "")) if n not in allowed)
+    if bad:
+        v.add("reasoning", "WARN", "UNGROUNDED_NUMBER", f"rationale numbers not found in the row or request: {bad}")
+
+
 def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, str] | None,
                  gold_row: dict[str, str] | None = None) -> CaseVerdict:
     v = CaseVerdict(request_row["case_id"])
@@ -281,6 +302,7 @@ def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, st
     _check_comparisons(v, truth, cells)
     _check_creative(v, truth, cells)
     rationale = (pred_row.get("rationale") or "").strip()
+    _check_grounding(v, request_row, pred_row)
     if not rationale:
         v.add("reasoning", "WARN", "EMPTY_RATIONALE", "rationale is empty")
     asks, warns = check_coverage(request_row.get("question", ""), cells, rationale, set(truth.visible_comparisons()))
