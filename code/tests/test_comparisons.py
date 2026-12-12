@@ -187,3 +187,35 @@ def test_compound_change_names_both_changed_elements(dataset_root):
     c = _analyzed(dataset_root, "case_32")["ab-test_32"]
     text = " ".join(c["varied"]).lower()
     assert "composition" in text and "flavor" in text
+
+
+# --- T7c: arms compared by delivery and scope -------------------------------------------------
+
+def _full_analyzed(root, case_id):
+    return _analyzed(root, case_id, "marketing_requests.csv")
+
+
+@pytest.mark.parametrize("case_id,control,treatment", [
+    ("case_219", 8.46, 11.0), ("case_52", 7.34, 8.8), ("case_541", 6.55, 8.52), ("case_596", 7.28, 8.74)])
+def test_arm_results_pool_only_comparable_eligible_deliveries(dataset_root, case_id, control, treatment):
+    (c,) = _full_analyzed(dataset_root, case_id).values()
+    a1, a2 = _arm(c, "arm_01"), _arm(c, "arm_02")
+    assert (a1["primary"]["value"], a2["primary"]["value"]) == (control, treatment)
+    assert len(a2["delivery_ids"]) == 1 and len(a2["excluded_deliveries"]) == 1
+    assert "ineligible" in a2["excluded_deliveries"][0]["reason"]
+
+
+def test_mixed_audience_is_never_credited_to_one_element(dataset_root):
+    c = _full_analyzed(dataset_root, "case_219")["ab-test_219"]
+    assert c["isolates_single_element"] is False
+    assert any("audience" in v for v in c["varied"])
+    assert "delivery_541" in c["finding"] and "eligible" in c["finding"]
+
+
+def test_same_scope_arms_still_isolate(dataset_root):
+    assert _analyzed(dataset_root, "case_01")["ab-test_01"]["isolates_single_element"] is True
+
+
+def test_finding_names_the_better_arm_on_the_objective(dataset_root):
+    c = _full_analyzed(dataset_root, "case_219")["ab-test_219"]
+    assert "arm_01 has the better cost per outcome" in c["finding"]      # $8.46 vs $11 within the eligible audience

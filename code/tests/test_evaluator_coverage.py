@@ -175,3 +175,41 @@ def test_describing_a_past_tests_arms_is_not_a_test_design_ask():
     q = ("The Panchvati, Nashik Amul parlour needs a rollout decision. Both arms use the same storefront image. "
          "What can go live, and what did the historical test isolate?")
     assert "test_design" not in detect_asks(q)
+
+
+# --- T7c: the evaluator checks arm pooling and isolation claims on its own ---------------------
+
+def _full_row(root, case_id):
+    req = next(r for r in load_requests(root / "marketing_requests.csv") if r.case_id == case_id)
+    with open(root / "marketing_requests.csv", newline="", encoding="utf-8") as fh:
+        req_row = next(r for r in csv.DictReader(fh) if r["case_id"] == case_id)
+    return req_row, to_row(plan_case(Dataset(root), req))
+
+
+def test_false_isolation_claim_fails(dataset_root):
+    req_row, row = _full_row(dataset_root, "case_219")
+    comps = json.loads(row["comparisons_json"])
+    for c in comps:
+        if c["status"] == "analyzed":
+            c["isolates_single_element"] = True
+    v = evaluate_row(dataset_root, req_row, {**row, "comparisons_json": json.dumps(comps)})
+    assert "ISOLATION_CLAIM_INVALID" in {f.code for f in v.findings} and v.verdict == "FAIL"
+
+
+def test_arm_pooling_an_ineligible_delivery_fails(dataset_root):
+    req_row, row = _full_row(dataset_root, "case_219")
+    comps = json.loads(row["comparisons_json"])
+    for c in comps:
+        for arm in c.get("arm_results", []):
+            if arm["arm_id"] == "arm_02":                       # the old, mixed pool
+                arm["delivery_ids"] = ["delivery_540", "delivery_541"]
+                arm["primary"]["value"], arm["secondary"]["value"] = 4.58, 9.38
+                arm["spend_usd"], arm["qualifying_outcomes"] = 880.16, 192
+    v = evaluate_row(dataset_root, req_row, {**row, "comparisons_json": json.dumps(comps)})
+    assert "ARM_POOLS_INELIGIBLE" in {f.code for f in v.findings} and v.verdict == "FAIL"
+
+
+def test_agent_case219_comparison_passes_the_evaluator(dataset_root):
+    req_row, row = _full_row(dataset_root, "case_219")
+    v = evaluate_row(dataset_root, req_row, row)
+    assert not [f for f in v.findings if f.severity == "FAIL"], v.findings

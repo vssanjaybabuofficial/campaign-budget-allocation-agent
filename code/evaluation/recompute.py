@@ -120,6 +120,12 @@ class Truth:
         self._pairs = {key: self._pool(key, ds) for key, ds in groups.items()}
         return self._pairs
 
+    def delivery_scopes(self, delivery_ids: list[str]) -> dict[str, str]:
+        marks = ",".join("?" * len(delivery_ids)) or "NULL"
+        return {r["delivery_id"]: r["scope_id"] for r in self._q(
+            f"SELECT delivery_id, scope_id FROM delivery_report.delivery_report WHERE delivery_id IN ({marks})",
+            *delivery_ids)}
+
     def visible_comparisons(self) -> dict[str, dict[str, list[str]]]:
         """comparison_id -> arm_id -> delivery ids, for completed tests touching this case at the cutoff."""
         scope_ids = list(self.scopes)

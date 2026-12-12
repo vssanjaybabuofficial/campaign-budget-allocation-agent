@@ -120,7 +120,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 - [ ] No funded row in the full preview has net value ≤ 0. The net_value samples (12, 27) still match gold.
 **Files:** `code/agent/constraints.py`, `metrics.py`, `allocator.py`, `code/evaluation/recompute.py`, `verdicts.py`, tests
 
-### - [ ] T7c (important): Compare A/B arms by delivery and scope
+### - [x] T7c (important): Compare A/B arms by delivery and scope
 **Description:** Arms were pooled across scopes, including an ineligible one (case_219), and "varied" came from the first ad and scope only. Diff all deliveries, report results per delivery, pool only matching scope and audience, flag arms with ineligible-scope deliveries, and never claim isolation then.
 **Acceptance criteria:**
 - [ ] case_219 reports delivery_540 (eligible) and delivery_541 (ineligible) separately, with no "isolates" claim. The finding says the copy lift does not hold in the eligible audience.

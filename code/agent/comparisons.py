@@ -175,9 +175,27 @@ def analyze_comparisons(ev: CaseEvidence) -> list[dict[str, Any]]:
         if any(r.delivery_id not in ev.deliveries for rows in arms.values() for r in rows):
             continue   # an arm's delivery is not visible at the cutoff: not a completed comparison yet
         arm_ids = sorted(arms)
-        results, first_ad, first_scope = [], {}, {}
+        # Pool only comparable deliveries: eligible scopes of this case that every arm ran in.
+        # Anything else (e.g. "open prospecting outside the eligibility cohort") is reported apart.
+        eligible = {s.scope_id for s in ev.scopes if s.eligible}
+        arm_scopes = [{ev.deliveries[r.delivery_id].scope_id for r in arms[arm_id]} & eligible for arm_id in arm_ids]
+        comparable = set.intersection(*arm_scopes) if arm_scopes else set()
+        results, first_ad, first_scope, excluded_any = [], {}, {}, []
         for arm_id in arm_ids:
-            d_ids = sorted(r.delivery_id for r in arms[arm_id])
+            all_ids = sorted(r.delivery_id for r in arms[arm_id])
+            d_ids = [d for d in all_ids if ev.deliveries[d].scope_id in comparable] or all_ids
+            excluded = []
+            for d in all_ids:
+                if d in d_ids:
+                    continue
+                scope = ev.scope(ev.deliveries[d].scope_id)
+                why = ("ineligible scope" if scope is None or not scope.eligible else "scope not shared by both arms")
+                x_spend, x_out, x_p, x_s = metrics_for_deliveries(ev, [d])
+                excluded.append({"delivery_id": d, "scope_id": ev.deliveries[d].scope_id,
+                                 "reason": f"{why}: {scope.audience if scope else 'unknown audience'}",
+                                 "spend_usd": x_spend, "qualifying_outcomes": x_out,
+                                 "primary": _metric_dict(x_p), "secondary": _secondary_dict(x_s)})
+                excluded_any.append((arm_id, d, why))
             spend, outcomes, primary, secondary = metrics_for_deliveries(ev, d_ids)
             ad_ids = sorted({ev.deliveries[d].ad_id for d in d_ids})
             first_ad[arm_id] = ev.ads[ad_ids[0]]
@@ -185,7 +203,7 @@ def analyze_comparisons(ev: CaseEvidence) -> list[dict[str, Any]]:
             results.append({"arm_id": arm_id, "ad_variant_id": ad_ids[0] if len(ad_ids) == 1 else ad_ids,
                             "delivery_ids": d_ids, "spend_usd": spend, "qualifying_outcomes": outcomes,
                             "primary": _metric_dict(primary), "secondary": _secondary_dict(secondary),
-                            "_p": primary, "_s": secondary})
+                            "excluded_deliveries": excluded, "_p": primary, "_s": secondary})
 
         rows = [r for rows in arms.values() for r in rows]
         stated = _stated_changes([r.changed_element for r in rows])
@@ -202,7 +220,10 @@ def analyze_comparisons(ev: CaseEvidence) -> list[dict[str, Any]]:
                 varied.append(s.rstrip("."))
         if not varied:
             varied = [s.rstrip(".") for s in stated if not _GENERIC.search(s)] or ["not identifiable from the catalog"]
-        isolates = len(varied) == 1 and not confound
+        if excluded_any:
+            mix = "; ".join(f"{arm} also ran {d} ({why})" for arm, d, why in excluded_any)
+            varied.append(f"audience mix ({mix})")
+        isolates = len(varied) == 1 and not confound and not excluded_any
 
         held = parse_held_fixed(rows[0].held_fixed)
         sa, sb = first_scope[a], first_scope[b]
@@ -214,18 +235,28 @@ def analyze_comparisons(ev: CaseEvidence) -> list[dict[str, Any]]:
             lines.append(f"{r['arm_id']} ({r['ad_variant_id']}): {_primary_text(r['_p'], outcome_phrase)} from "
                          f"{_money(r['spend_usd'])} and {r['qualifying_outcomes'] if r['qualifying_outcomes'] is not None else 'pending'} "
                          f"qualifying outcomes; {_secondary_text(r['_s'])}.")
+        confirmed = [r for r in results if r["_p"].status == "confirmed" and r["_p"].value is not None]
+        better = ""
+        if len(confirmed) == len(results) == 2 and confirmed[0]["_p"].value != confirmed[1]["_p"].value:
+            lower_is_better = req.objective == "cost_per_outcome"
+            best = (min if lower_is_better else max)(confirmed, key=lambda r: r["_p"].value)
+            better = f" {'Within the comparable eligible audience, ' if excluded_any else ''}{best['arm_id']} has the better {req.objective.replace('_', ' ')}."
         passing = [r["arm_id"] for r in results if r["_s"].meets_limit is True]
         verdict = (f" Only {passing[0]} stays within the limit." if len(passing) == 1 else
                    " Both arms stay within the limit." if len(passing) == len(results) else
                    " No arm is confirmed within the limit.")
         credit = (f" The test isolates {varied[0]}, so that element can take credit." if isolates else
                   f" More than one element differed ({'; '.join(varied)}), so credit goes to only the full ad as tested.")
+        if excluded_any:
+            credit += (" The reported totals pooled " + ", ".join(d for _, d, _ in excluded_any)
+                       + " from outside the comparable eligible audience; those deliveries are excluded above,"
+                       " so only the eligible-audience result can support a decision.")
         for r in results:
             r.pop("_p"), r.pop("_s")
         out.append({
             "status": "analyzed", "comparison_id": comp_id, "arms": arm_ids, "varied": varied,
             "held_fixed": held, "isolates_single_element": isolates,
-            "finding": " ".join(lines) + verdict + credit, "arm_results": results,
+            "finding": " ".join(lines) + better + verdict + credit, "arm_results": results,
         })
     return out
 

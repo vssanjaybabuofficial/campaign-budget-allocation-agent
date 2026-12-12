@@ -180,9 +180,25 @@ def _check_comparisons(v: CaseVerdict, truth: Truth, cells: dict[str, list]) -> 
                 continue   # existence / cutoff is reported by the evidence check
             if sorted(c.get("arms") or []) != sorted(visible[cid]):
                 v.add("reasoning", "FAIL", "ARM_MISMATCH", f"{cid}: arms {c.get('arms')} != {sorted(visible[cid])}")
+            scope_of = truth.delivery_scopes([d for ids in visible[cid].values() for d in ids])
+            eligible = {sid for sid, row in truth.scopes.items() if row["eligible"]}
+            arm_scope_sets = [{scope_of.get(d) for d in ids} for ids in visible[cid].values()]
+            mixed = (any(not (scopes <= eligible) for scopes in arm_scope_sets)
+                     or len({frozenset(x) for x in arm_scope_sets}) > 1)
+            if c.get("isolates_single_element") is True and mixed:
+                v.add("reasoning", "FAIL", "ISOLATION_CLAIM_INVALID",
+                      f"{cid}: claims a single isolated element, but the arms ran in different or ineligible scopes")
             for arm in c.get("arm_results", []):
-                ids = visible[cid].get(arm.get("arm_id"))
-                t = truth.pool(ids) if ids else None
+                arm_ids = visible[cid].get(arm.get("arm_id")) or []
+                reported = arm.get("delivery_ids") or arm_ids
+                if not set(reported) <= set(arm_ids):
+                    v.add("reasoning", "FAIL", "ARM_MISMATCH", f"{cid}/{arm.get('arm_id')}: deliveries {reported} not in the arm")
+                    continue
+                if any(scope_of.get(d) not in eligible for d in reported):
+                    v.add("reasoning", "FAIL", "ARM_POOLS_INELIGIBLE",
+                          f"{cid}/{arm.get('arm_id')}: pools {[d for d in reported if scope_of.get(d) not in eligible]} "
+                          "from an ineligible scope")
+                t = truth.pool(list(reported)) if reported else None
                 if t is None:
                     v.add("reasoning", "FAIL", "ARM_MISMATCH", f"{cid}/{arm.get('arm_id')}: unknown arm")
                     continue
