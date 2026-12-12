@@ -113,7 +113,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 - [ ] The verifier rejects, and the evaluator FAILs, the old $125 row.
 **Files:** `code/agent/constraints.py`, `allocator.py`, `verifier.py`, `pipeline.py`, `code/evaluation/recompute.py`, `verdicts.py`, `code/tests/test_constraints.py`
 
-### - [ ] T7b (critical): Never fund a non-positive or unknown net value
+### - [x] T7b (critical): Never fund a non-positive or unknown net value
 **Description:** 16 net_value requests leave `outcome_value_usd` blank. Resolve the per-unit value from (1) the request column, (2) dated per-ad terms in the question, or (3) signed "Contribution is $X per qualifying order" ad-limit terms. If none applies, the metric is unavailable. Never fund net value ≤ 0. The evaluator FAILs a funded net value ≤ 0 or one computed from a missing value.
 **Acceptance criteria:**
 - [ ] case_36 uses $22 (ad_09) and $25 (ad_11); case_282 leaves the money open when no option has positive value.

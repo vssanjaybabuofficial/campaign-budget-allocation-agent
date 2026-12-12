@@ -55,7 +55,12 @@ def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: Allocatio
     for p in pairs:
         where = f"{p.ad_id} in {_scope_label(ev, p.scope_id)}"
         for sid in p.primary.sources:
-            snap = next(o for o in ev.outcomes if o.report_id == sid)
+            snap = next((o for o in ev.outcomes if o.report_id == sid), None)
+            if snap is None:                     # a per-unit value source (signed terms), not an outcome report
+                lim = next((l for l in [*ev.active_limits, *ev.upcoming_limits] if l.limit_id == sid), None)
+                if lim:
+                    add(sid, f"{where}: signed per-unit value used for net value ({lim.reason[:120]})")
+                continue
             add(sid, f"{where}: {snap.count if snap.count is not None else 'pending'} {snap.event}"
                      + (f" (settles {snap.settles_on})" if snap.settles_on and snap.count is None else ""))
         for sid in p.secondary.sources:

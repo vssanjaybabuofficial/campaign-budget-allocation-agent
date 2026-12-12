@@ -14,6 +14,7 @@ import operator as op_mod
 from dataclasses import dataclass
 from typing import Literal
 
+from agent.constraints import unit_value
 from agent.tools import CaseEvidence
 
 Status = Literal["confirmed", "pending", "unavailable", "partial_window", "projected"]
@@ -83,9 +84,14 @@ def _primary(ev: CaseEvidence, d_ids: list[str], spend: float) -> tuple[Metric, 
     elif req.objective == "max_confirmed_outcomes":
         value = float(outcomes)
     elif req.objective == "net_value":
-        # Verified against the 16 gold net_value metric entries (cases 12, 27).
-        per_outcome = (req.outcome_value_usd or 0.0) - (req.incentive_cost_usd or 0.0)
-        value = outcomes * per_outcome - spend
+        # outcomes × (unit value − incentive) − spend; verified against gold cases 12 and 27.
+        # A missing unit value is never assumed to be $0: the metric is unavailable instead.
+        first = ev.deliveries[d_ids[0]]
+        per_unit, per_unit_source = unit_value(ev, first.ad_id, first.scope_id)
+        if per_unit is None:
+            return Metric(name, None, unit, "unavailable", sources), outcomes
+        sources = (*sources, per_unit_source)
+        value = outcomes * (per_unit - (req.incentive_cost_usd or 0.0)) - spend
     else:
         raise ValueError(f"unknown objective {req.objective!r}")
     return Metric(name, round(value, 2), unit, "confirmed", sources), outcomes

@@ -44,7 +44,7 @@ class Req:
     budget_usd: float
     objective: str
     success_event: str
-    outcome_value_usd: float
+    outcome_value_usd: float | None
     incentive_cost_usd: float
     secondary_metric: str
     operator: str
@@ -54,7 +54,8 @@ class Req:
     def from_row(cls, r: dict[str, str]) -> "Req":
         num = lambda k: float(r[k]) if r.get(k) not in (None, "") else 0.0
         return cls(r["case_id"], r["campaign_id"], date.fromisoformat(r["as_of"]).isoformat(),
-                   float(r["budget_usd"]), r["objective"], r["success_event"], num("outcome_value_usd"),
+                   float(r["budget_usd"]), r["objective"], r["success_event"],
+                   float(r["outcome_value_usd"]) if r.get("outcome_value_usd") not in (None, "") else None,
                    num("incentive_cost_usd"), r["secondary_metric"], r["secondary_operator"],
                    float(r["secondary_limit_pct"]))
 
@@ -99,7 +100,7 @@ class Truth:
     def pool(self, delivery_ids: list[str], key: tuple[str, str] = ("", "")) -> PairTruth | None:
         """Pooled truth for any set of deliveries visible at the cutoff (an (ad, scope) pair or an A/B arm)."""
         marks = ",".join("?" * len(delivery_ids)) or "NULL"
-        ds = self._q(f"SELECT delivery_id, spend_usd FROM delivery_report.delivery_report "
+        ds = self._q(f"SELECT delivery_id, scope_id, ad_id, spend_usd FROM delivery_report.delivery_report "
                      f"WHERE delivery_id IN ({marks}) AND delivery_date <= ?", *delivery_ids, self.req.as_of)
         if len(ds) != len(set(delivery_ids)):
             return None
@@ -149,7 +150,7 @@ class Truth:
             outcomes_n, p_val, p_status = None, None, "pending"
         else:
             outcomes_n = sum(counts)
-            p_val, p_status = self._primary_value(outcomes_n, spend)
+            p_val, p_status = self._primary_value(outcomes_n, spend, ds[0]["ad_id"], ds[0]["scope_id"])
 
         secs = [sec_by.get(i) for i in ids]
         if any(s is None for s in secs):
@@ -173,18 +174,48 @@ class Truth:
         return PairTruth(key[0], key[1], ids, spend, outcomes_n, p_val, p_status,
                          s_val, s_status, meets, decoys)
 
-    def _primary_value(self, outcomes: int, spend: float) -> tuple[float | None, str]:
+    def _primary_value(self, outcomes: int, spend: float, ad_id: str = "", scope_id: str = "") -> tuple[float | None, str]:
         obj = self.req.objective
         if obj == "cost_per_outcome":
             return (None, "unavailable") if outcomes == 0 else (round(spend / outcomes, 2), "confirmed")
         if obj == "max_confirmed_outcomes":
             return float(outcomes), "confirmed"
         if obj == "net_value":
-            return round(outcomes * (self.req.outcome_value_usd - self.req.incentive_cost_usd) - spend, 2), "confirmed"
+            per_unit = self.unit_value(ad_id, scope_id)
+            if per_unit is None:
+                return None, "unavailable"
+            return round(outcomes * (per_unit - self.req.incentive_cost_usd) - spend, 2), "confirmed"
         return None, "unavailable"
 
-    def primary_value_with(self, outcomes: int, spend: float) -> float | None:
-        return self._primary_value(outcomes, spend)[0]
+    def primary_value_with(self, outcomes: int, spend: float, ad_id: str = "", scope_id: str = "") -> float | None:
+        return self._primary_value(outcomes, spend, ad_id, scope_id)[0]
+
+    def unit_value(self, ad_id: str, scope_id: str) -> float | None:
+        """Own resolution of the per-unit value: request column, dated terms in the question, signed limit terms."""
+        if self.req.outcome_value_usd is not None:
+            return self.req.outcome_value_usd
+        best: tuple[str, float] | None = None
+        for sentence in self.question.split(". "):
+            low = sentence.lower()
+            if "contribution terms published and effective on" not in low:
+                continue
+            when = low.split("effective on", 1)[1].split()[0]
+            if when > self.req.as_of:
+                continue
+            for piece in sentence.replace(" and ", ", ").split(", "):
+                if "$" in piece and f"{ad_id}" in piece.split():
+                    amount = float(piece.split("$", 1)[1].split()[0].rstrip(".,"))
+                    if best is None or when > best[0]:
+                        best = (when, amount)
+        if best:
+            return best[1]
+        rows = self._q("SELECT reason FROM ad_limits.ad_limits WHERE ad_id = ? AND scope_id = ? AND reported_on <= ? "
+                       "AND effective_on <= ? ORDER BY effective_on DESC, limit_id DESC", ad_id, scope_id,
+                       self.req.as_of, self.req.as_of)
+        for (reason,) in rows:
+            if "Contribution is $" in reason:
+                return float(reason.split("Contribution is $", 1)[1].split()[0].rstrip(".,"))
+        return None
 
     # -- caps stated in the request text (own parser; not shared with the agent) --
     def question_shared_caps(self) -> list[tuple[set[str], float]]:

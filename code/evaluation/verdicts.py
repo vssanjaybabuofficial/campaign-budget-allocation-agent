@@ -113,6 +113,8 @@ def _check_decision(v: CaseVerdict, truth: Truth, allocations: list[dict], unall
             state = "missing" if p is None else (p.secondary_status if p.meets_limit is None else
                                                  f"{p.secondary_value}% vs {req.operator} {req.limit_pct}%")
             v.add("decision", "FAIL", "SECONDARY_NOT_MET", f"{ad}/{scope_id} funded with {req.secondary_metric} {state}")
+        if truth.req.objective == "net_value" and p is not None and p.primary_value is not None and p.primary_value <= 0:
+            v.add("decision", "FAIL", "NET_VALUE_NOT_POSITIVE", f"{ad}/{scope_id} funded at net value {p.primary_value}")
         limit = truth.ad_limit_usd(scope_id, ad)
         if amt > limit + 1e-6:
             v.add("decision", "FAIL", "OVER_AD_LIMIT", f"{ad}/{scope_id}: {amt} > {limit:.2f}")
@@ -145,7 +147,7 @@ def _check_reasoning(v: CaseVerdict, truth: Truth, metrics: list[dict], allocati
                   f"{key}: {q} matches '{ev}', not the success event ({p.outcomes})")
         if pri.get("value") is not None and p.outcomes is not None and not _close(pri["value"], p.primary_value):
             for ev, c in p.decoy_counts.items():
-                if c and _close(pri["value"], truth.primary_value_with(c, p.spend_usd)):
+                if c and _close(pri["value"], truth.primary_value_with(c, p.spend_usd, key[0], key[1])):
                     v.add("reasoning", "FAIL", "DECOY_EVENT", f"{key}: primary computed from '{ev}'")
                     break
         ok = (_close(pri.get("value"), p.primary_value) and pri.get("status") == p.primary_status

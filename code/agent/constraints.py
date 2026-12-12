@@ -41,3 +41,39 @@ def shared_caps(req: Request) -> list[SharedCap]:
         return []
     effective_on, cap = max(in_force)
     return [SharedCap(ad_ids, cap, effective_on, req.case_id)]
+
+
+# --- per-unit value for net_value ------------------------------------------------------
+
+_TERMS = re.compile(r"contribution terms published and effective on (\d{4}-\d{2}-\d{2}) (?:are|were|is|was) ([^.]*(?:\.\d+[^.]*)*)\.", re.I)
+_TERM_PAIR = re.compile(r"\$(\d+(?:\.\d+)?)(?: per qualifying \w+)? for (ad_\d+)", re.I)
+_LIMIT_VALUE = re.compile(r"Contribution is \$(\d+(?:\.\d+)?) per qualifying", re.I)
+
+
+def unit_value(ev, ad_id: str, scope_id: str | None) -> tuple[float | None, str | None]:
+    """Value of one qualifying outcome for net_value, and where it comes from.
+
+    1. the request's outcome_value_usd column;
+    2. dated per-ad contribution terms stated in the request (latest effective by as_of);
+    3. signed ad-limit terms for this scope and ad ("Contribution is $X per qualifying order").
+    None when no source applies: the metric is then unavailable and the ad is not funded.
+    """
+    req = ev.request
+    if req.outcome_value_usd is not None:
+        return req.outcome_value_usd, req.case_id
+    best: tuple[date, float] | None = None
+    for when, body in _TERMS.findall(req.question):
+        when_d = date.fromisoformat(when)
+        if when_d > req.as_of:
+            continue
+        for amount, ad in _TERM_PAIR.findall(body):
+            if ad == ad_id and (best is None or when_d > best[0]):
+                best = (when_d, float(amount))
+    if best:
+        return best[1], req.case_id
+    limits = [l for l in ev.active_limits if l.ad_id == ad_id and (scope_id is None or l.scope_id == scope_id)]
+    for lim in sorted(limits, key=lambda l: (l.effective_on, l.limit_id), reverse=True):
+        m = _LIMIT_VALUE.search(lim.reason)
+        if m:
+            return float(m.group(1)), lim.limit_id
+    return None, None

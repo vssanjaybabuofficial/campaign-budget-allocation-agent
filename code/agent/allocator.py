@@ -70,6 +70,8 @@ def candidate_reason(ev: CaseEvidence, pair: PairMetrics, excluded: set[str]) ->
         return "scope_excluded"
     if pair.primary.status != "confirmed" or pair.primary.value is None:
         return f"primary_{pair.primary.status}"
+    if ev.request.objective == "net_value" and pair.primary.value <= 0:
+        return "net_value_not_positive"          # never fund a plan that loses money
     if pair.secondary.meets_limit is not True:
         return "secondary_fails_limit" if pair.secondary.meets_limit is False else f"secondary_{pair.secondary.status}"
     return None
