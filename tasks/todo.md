@@ -208,12 +208,13 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 
 ## Phase 4: Scale to all 30 campaigns and 500 cases
 
-### - [ ] T11: Batch creative cards + a parallel, resumable runner
+### - [x] T11: Batch creative cards + a parallel, resumable runner
 **Description:** Build cards for all 88 media files (cached). Add `--workers` and resume (skip cases that already have a valid trace). Keep the prompts compact.
 **Acceptance criteria:**
-- [ ] 88 cards are cached, and a second run makes no LLM calls.
-- [ ] Interrupting and resuming a run gives an identical `output.csv`.
+- [x] 88 cards are cached, and a second run makes no LLM calls. (646 vision calls, 188,985 + 31,026 tokens; carousels split into files; one progressive JPEG re-encoded after an HTTP 400.)
+- [x] Interrupting and resuming a run gives an identical `output.csv`. (Killed live after 1 case; the resume reused 1 and planned 5; byte-identical to a clean run.)
 - [ ] (from T7) Fits the time budget: T7 measured about 15 s per case with the LLM (writer prompt about 2.3k tokens, mostly the evidence list), roughly 2.2 h for 500 cases. Trim the fact sheet and run cases in parallel (Ollama `OLLAMA_NUM_PARALLEL`) so the full run comes in under 2 h.
+  - [x] Measured on 24 random uncached scored cases: 1 worker 246 s (10.25 s/case, about 1.42 h for 500); 2 workers 363 s (the local server splits generation throughput, about 10.8 tok/s). Generation dominates (prompt eval about 0.2 s). Use `--workers 1`. Same output either way.
 **Verification:** run `build-creatives`; run on 50 cases, kill the run, resume, and diff the output.
 **Dependencies:** T10
 **Files:** `code/main.py`, `code/agent/creative.py`, `code/agent/runner.py`

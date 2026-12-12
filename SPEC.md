@@ -81,11 +81,12 @@ Request columns: `as_of`, `decision_deadline`, `budget_usd`, `objective`
 Setup:        python3 -m venv .venv && .venv/bin/pip install pytest
 Creatives:    .venv/bin/python code/main.py build-creatives          # one-time, cached
 Sample run:   .venv/bin/python code/main.py run --input dataset/sample_marketing_requests.csv --out code/out/sample_output.csv
-Full run:     .venv/bin/python code/main.py run --input dataset/marketing_requests.csv --out output.csv --workers 4
+Full run:     .venv/bin/python code/main.py run --input dataset/marketing_requests.csv --out output.csv --workers 1 --resume --traces-dir code/traces
 No-LLM run:   .venv/bin/python code/main.py run ... --no-llm         # templates only (fallback / CI)
 Evaluate:     .venv/bin/python code/evaluation/main.py evaluate --pred output.csv --requests dataset/marketing_requests.csv \
                  [--gold dataset/sample_output.csv] [--out code/evaluation/evaluation.md]
-Usage report: .venv/bin/python code/evaluation/main.py usage --traces code/traces > code/evaluation/usage_report.md
+Usage report: .venv/bin/python code/evaluation/main.py usage --traces code/traces \
+                 --preprocessing code/cache/creatives/_usage.json --out code/evaluation/usage_report.md
 Tests:        .venv/bin/python -m pytest code/tests -q
 ```
 
