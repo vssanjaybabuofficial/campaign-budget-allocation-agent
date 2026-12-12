@@ -18,7 +18,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 **Files:** `code/agent/data.py`, `code/agent/tools.py`, `code/tests/fixtures/mutate.py`, `code/tests/test_data.py`
 **Scope:** M
 
-### - [ ] T2: Metrics + allocator guardrail + verifier → first output row
+### - [x] T2: Metrics + allocator guardrail + verifier → first output row
 **Description:** Combine results per (ad, scope) and compute CPO, the secondary rate, status and `meets_limit` (with `spend_usd` and `qualifying_outcomes`). Run the deterministic greedy allocator (whole dollars) and the hard-constraint verifier. `main.py run --no-llm` emits allocations, unallocated and decision_metrics, with empty or templated values in the other columns.
 **Acceptance criteria:**
 - [ ] case_01 output: ad_12/scope_110 $55, ad_13/scope_29 $110, unallocated $15, and the metric values match the gold row (±0.01).
