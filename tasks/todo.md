@@ -101,6 +101,65 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 
 ---
 
+## Phase 2b: Fixes from the independent branch review (ordered by severity)
+
+Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 2; findings 1–3 were reproduced independently. Every fix adds a failing test first, and the evaluator gets its own independent check so it can catch the issue without sharing the agent's assumptions.
+
+### - [ ] T7a (critical): Enforce shared caps stated in the question
+**Description:** 18 questions state "The shared cap covers ad_X and ad_Y together", with dated cap values. Use the latest value effective on or before `as_of`, and enforce it in the allocator, the verifier (`OVER_SHARED_CAP`) and the evaluator (independent parser, FAIL).
+**Acceptance criteria:**
+- [ ] case_82 allocates at most $110 across ad_135 and ad_136 (it was $125). No row in the full preview exceeds a stated shared cap.
+- [ ] A cap effective after `as_of` is ignored.
+- [ ] The verifier rejects, and the evaluator FAILs, the old $125 row.
+**Files:** `code/agent/constraints.py`, `allocator.py`, `verifier.py`, `pipeline.py`, `code/evaluation/recompute.py`, `verdicts.py`, `code/tests/test_constraints.py`
+
+### - [ ] T7b (critical): Never fund a non-positive or unknown net value
+**Description:** 16 net_value requests leave `outcome_value_usd` blank. Resolve the per-unit value from (1) the request column, (2) dated per-ad terms in the question, or (3) signed "Contribution is $X per qualifying order" ad-limit terms. If none applies, the metric is unavailable. Never fund net value ≤ 0. The evaluator FAILs a funded net value ≤ 0 or one computed from a missing value.
+**Acceptance criteria:**
+- [ ] case_36 uses $22 (ad_09) and $25 (ad_11); case_282 leaves the money open when no option has positive value.
+- [ ] No funded row in the full preview has net value ≤ 0. The net_value samples (12, 27) still match gold.
+**Files:** `code/agent/constraints.py`, `metrics.py`, `allocator.py`, `code/evaluation/recompute.py`, `verdicts.py`, tests
+
+### - [ ] T7c (important): Compare A/B arms by delivery and scope
+**Description:** Arms were pooled across scopes, including an ineligible one (case_219), and "varied" came from the first ad and scope only. Diff all deliveries, report results per delivery, pool only matching scope and audience, flag arms with ineligible-scope deliveries, and never claim isolation then.
+**Acceptance criteria:**
+- [ ] case_219 reports delivery_540 (eligible) and delivery_541 (ineligible) separately, with no "isolates" claim. The finding says the copy lift does not hold in the eligible audience.
+- [ ] The evaluator FAILs an "isolates" claim when arms differ in scope or eligibility.
+**Files:** `code/agent/comparisons.py`, `code/evaluation/verdicts.py`, `recompute.py`, tests
+
+### - [ ] T7d (important): Evaluator decision check independent of the agent
+**Description:** The evaluator re-derives the best plan itself (eligible, confirmed, within limit, objective-ranked, all caps including question caps). It FAILs when budget is left while a qualifying candidate has room (`MISSED_CANDIDATE`), when a funded pair ranks below an unfunded qualifying one (`OBJECTIVE_ORDER`), or when an excluded market is funded.
+**Acceptance criteria:**
+- [ ] A synthetic "fund nothing" row FAILs wherever a qualifying candidate exists. The gold sample rows still PASS (0 FAIL).
+**Files:** `code/evaluation/recompute.py`, `verdicts.py`, tests
+
+### - [ ] T7e (important): The rationale must agree with the plan
+**Description:** Grounding checked numbers only. Every ad id in the prose must be in the plan. A funded ad must not be described as unfunded, failing or excluded, and an unfunded ad must not be described as funded. This applies in the verifier (writer retry, then template) and in the evaluator (WARN).
+**Acceptance criteria:**
+- [ ] The reviewer's contradicting rationale for case_01 is rejected and the template is used.
+**Files:** `code/agent/writer.py`, `verifier.py`, `code/evaluation/verdicts.py`, tests
+
+### - [ ] T7f (important): Proposed tests follow the question
+**Description:** Prefer the ad the question names. Never vary an element the question says to keep. Replace the placeholder "creative element named in the request" with a concrete element taken from the question or the catalog. Evaluate stated conditions such as "only if the current cohort has a settled count of zero".
+**Acceptance criteria:**
+- [ ] case_433 does not vary the CTA. The template cases (55, 83, 109, 124, 232) test the named ad or explain why no test applies. No placeholder remains in the full preview.
+**Files:** `code/agent/comparisons.py`, `intent.py`, tests
+
+### - [ ] T7g (minor): Robustness fixes
+**Description:**
+- A row the verifier blocks is emitted as a safe zero-allocation row instead of being dropped, so there is still one row per case.
+- The usage summary reports cached-call tokens separately.
+- Negative money is formatted as "-$1,004.22".
+- Feb 29 date resolution no longer crashes.
+- The evaluator's `ATTACH` path is passed safely.
+**Files:** `code/main.py`, `llm.py`, `pipeline.py`, `comparisons.py`, `code/evaluation/recompute.py`, tests
+
+### Checkpoint 2 (re-run): your review
+- [ ] Run the 37 samples with the LLM and show the Checkpoint 2 table again.
+- [ ] Full no-LLM preview: 0 FAIL under the stricter evaluator.
+
+---
+
 ## Phase 3: Breadth (all 37 samples)
 
 ### - [ ] T8: Derived calculator library + intent operation selection
@@ -119,6 +178,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 **Acceptance criteria:**
 - [ ] Each listed sample matches gold on allocations and unallocated.
 - [ ] A tag file (`code/tests/traps.yaml`) maps each sample to its trap types, and each trap type has at least one mutated-fixture test.
+- [ ] (from review) Full-budget reservation alternatives ("use at most one"; project whole outcomes = floor(price × historical outcomes per historical dollar); net = outcomes × (contribution − incentive) − price). T7b supplies the per-unit values; this item implements the reservation rule.
 - [ ] (from T4) Indivisible block bookings: 20 `ad_limits` reasons say "Signed indivisible booking … full block price … No partial placement". Book whole blocks or nothing, and use the projected-count rule stated in the question ("divide its quoted budget by the historical spend … round down").
 - [ ] (from T4) Multi-slot test quotes: mutually exclusive Standard and Accelerated slots, provisional or late quotes, and roster refreshes. Choose the largest feasible slot with a settled result by the date (case_433, the last MISSING_TEST_TIMING in the full preview).
 **Verification:** `pytest code/tests/test_traps.py`; evaluator golden diff on those cases.
