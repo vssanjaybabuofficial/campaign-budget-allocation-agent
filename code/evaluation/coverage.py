@@ -27,6 +27,8 @@ TEST_COST = re.compile(
     r"|budget (?:and [^.]{0,30})?support|room remains above|shortfall against", re.I)
 TEST_TIMING = re.compile(rf"\b(?:by|before)\s+(?:{_MONTH}\s+\d{{1,2}}|\d{{4}}-\d{{2}}-\d{{2}})", re.I)
 TIMESTAMP = re.compile(r"timestamp|which portion|playback window|\bsegment\b", re.I)
+# "cite the specific timestamp, image detail, or line of copy": any concrete reference answers it
+TIMESTAMP_OR_DETAIL = re.compile(r"timestamp, image detail,? or (?:a |the )?(?:line of )?copy", re.I)
 
 # (what the question asks, what an answer to it looks like in the rationale or a derived field)
 _PCT = r"\d+(?:\.\d+)?\s*%"
@@ -113,8 +115,10 @@ def check_coverage(question: str, cells: dict[str, list], rationale: str,
     if "test_timing" in asks and not any("fits_deadline" in c for c in proposed):
         warns.append(("MISSING_TEST_TIMING", "the question gives a result date; no fits_deadline"))
     if "timestamp" in asks:
-        refs = " ".join(str(r.get("reference", "")) for r in cells.get("creative_recommendations_json", []))
-        if not re.search(r"\b\d{1,2}:\d{2}\b", refs + " " + rationale):
+        recs = cells.get("creative_recommendations_json", [])
+        refs = " ".join(str(r.get("reference") or "") for r in recs)
+        any_detail = TIMESTAMP_OR_DETAIL.search(question) and any(str(r.get("reference") or "").strip() for r in recs)
+        if not any_detail and not re.search(r"\b\d{1,2}:\d{2}\b", refs + " " + rationale):
             warns.append(("MISSING_TIMESTAMP", "the question asks for a timestamp; none is cited"))
     if "calculation" in asks:
         text = rationale + " " + _derived_text(cells)

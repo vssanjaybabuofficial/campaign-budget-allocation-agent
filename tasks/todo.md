@@ -71,7 +71,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 **Files:** `code/agent/llm.py`, `code/agent/intent.py`, `code/tests/test_intent.py`
 **Scope:** M
 
-### - [ ] T6: Creative cards (ffmpeg + gemma4 vision) for Starbucks media + segment-based recs
+### - [x] T6: Creative cards (ffmpeg + gemma4 vision) for Starbucks media + segment-based recs
 **Description:** `build-creatives` for the campaign_03 media: keyframes once a second, stamped `mm:ss`, sent to gemma4 (images too), with cards cached as JSON. Combine with `video_segment_metrics` to compute CTA clicks per 100 playbacks per window and produce the creative recommendations.
 **Acceptance criteria:**
 - [ ] **Early risk check:** gemma4 returns a sensible description for one image and one frame. If not, stop and ask about pulling a vision model.
@@ -89,6 +89,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 - [ ] Trap: a writer output with an invented number → rejected, then the template is used.
 - [ ] Each trace has the tool calls, source IDs, intent, fact sheet, LLM tokens and verifier result.
 **Verification:** `pytest code/tests/test_writer_grounding.py`; run the three Starbucks cases, then the evaluator.
+- [ ] (from T6) Pick the copy sentence a test should change by meaning, not word overlap (case_636: "the sentence about verification" is "…check the result…"); the writer has the ad copy and writes the replacement line.
 **Dependencies:** T4, T5, T6
 **Files:** `code/agent/writer.py`, `code/agent/verifier.py`, `code/agent/trace.py`, `code/main.py`
 **Scope:** M

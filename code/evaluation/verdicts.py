@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -200,6 +201,32 @@ def _check_comparisons(v: CaseVerdict, truth: Truth, cells: dict[str, list]) -> 
             v.add("contract", "WARN", "UNKNOWN_COMPARISON_STATUS", f"status {status!r}")
 
 
+_TS_RANGE = re.compile(r"(\d{1,2}):(\d{2}(?:\.\d+)?)\s*[–-]\s*(\d{1,2}):(\d{2}(?:\.\d+)?)")
+
+
+def _ms(minutes: str, seconds: str) -> int:
+    return round((int(minutes) * 60 + float(seconds)) * 1000)
+
+
+def _check_creative(v: CaseVerdict, truth: Truth, cells: dict[str, list]) -> None:
+    """A cited video window must exist in the linked original video and match its cited segment."""
+    for r in cells["creative_recommendations_json"]:
+        m = _TS_RANGE.search(str(r.get("reference") or ""))
+        if not m:
+            continue
+        start, end = _ms(m.group(1), m.group(2)), _ms(m.group(3), m.group(4))
+        duration = truth.media_duration_ms(str(r.get("ad_variant_id") or ""))
+        if duration is not None and (end > duration + 50 or start >= end):
+            v.add("reasoning", "FAIL", "TIMESTAMP_OUT_OF_RANGE",
+                  f"{r.get('ad_variant_id')}: {m.group(0)} is outside the {duration / 1000:g}s video")
+        sid = str(r.get("source_id") or "")
+        if sid.startswith("video-segment_"):
+            bounds = truth.segment_bounds(sid)
+            if bounds and (bounds[0] < start - 50 or bounds[1] > end + 50):   # the cited segment must lie in the window
+                v.add("reasoning", "FAIL", "TIMESTAMP_SEGMENT_MISMATCH",
+                      f"{m.group(0)} does not match {sid} ({bounds[0]}–{bounds[1]} ms)")
+
+
 def _cited_sources(cells: dict[str, list]) -> set[str]:
     ids = {e.get("source_id") for e in cells["evidence_refs_json"]}
     ids |= {r.get("source_id") for r in cells["creative_recommendations_json"]}
@@ -252,6 +279,7 @@ def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, st
     _check_reasoning(v, truth, cells["decision_metrics_json"], cells["allocations_json"])
     _check_evidence(v, truth, cells)
     _check_comparisons(v, truth, cells)
+    _check_creative(v, truth, cells)
     rationale = (pred_row.get("rationale") or "").strip()
     if not rationale:
         v.add("reasoning", "WARN", "EMPTY_RATIONALE", "rationale is empty")

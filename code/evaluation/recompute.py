@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import subprocess
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
@@ -61,6 +62,7 @@ class Req:
 class Truth:
     def __init__(self, root: Path, request_row: dict[str, str]):
         self.req = Req.from_row(request_row)
+        self.root = Path(root)
         self.con = sqlite3.connect("file::memory:", uri=True)
         self.con.row_factory = sqlite3.Row
         for db in DBS:
@@ -199,6 +201,23 @@ class Truth:
         if capacity is not None and pair and pair.outcomes:
             return capacity * pair.spend_usd / pair.outcomes
         return math.inf
+
+    # -- creatives ---------------------------------------------------------------
+    def media_duration_ms(self, ad_id: str) -> int | None:
+        rows = self._q("SELECT media_path FROM ads.ads WHERE ad_id = ?", ad_id)
+        if not rows or not rows[0][0]:
+            return None
+        try:
+            out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                  str(self.root / rows[0][0])], capture_output=True, text=True, check=True).stdout
+            return round(float(out.strip()) * 1000)
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            return None
+
+    def segment_bounds(self, segment_id: str) -> tuple[int, int] | None:
+        rows = self._q("SELECT segment_start_ms, segment_end_ms FROM video_segment_metrics.video_segment_metrics "
+                       "WHERE segment_report_id = ? AND reported_on <= ?", segment_id, self.req.as_of)
+        return (rows[0][0], rows[0][1]) if rows else None
 
     # -- sources -----------------------------------------------------------------
     _DATED = {

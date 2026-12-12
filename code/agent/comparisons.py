@@ -24,6 +24,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from agent.allocator import AllocationResult
+from agent.creative import playback_window
 from agent.data import Ad, Scope
 from agent.metrics import Metric, PairMetrics, SecondaryMetric, metrics_for_deliveries
 from agent.tools import CaseEvidence
@@ -156,6 +157,11 @@ def parse_held_fixed(text: str) -> list[str]:
     return items
 
 
+def _arm_window(ev: CaseEvidence, rows: list) -> str | None:
+    windows = {pw["window"] for r in rows if (pw := playback_window(ev, r.delivery_id))}
+    return windows.pop() if len(windows) == 1 else None
+
+
 def analyze_comparisons(ev: CaseEvidence) -> list[dict[str, Any]]:
     req = ev.request
     outcome_phrase = req.success_event.replace("_", " ")
@@ -186,7 +192,10 @@ def analyze_comparisons(ev: CaseEvidence) -> list[dict[str, Any]]:
         confound = any(_CONFOUND.search(s) for s in stated)
         a, b = arm_ids[0], arm_ids[-1]
         varied = catalog_diff(first_ad[a], first_ad[b], first_scope[a], first_scope[b])
-        if confound and any(_GENERIC.search(s) for s in stated):
+        windows = {arm_id: _arm_window(ev, arms[arm_id]) for arm_id in (a, b)}
+        if all(windows.values()) and windows[a] != windows[b]:
+            varied.insert(0, f"playback window ({windows[a]} vs {windows[b]})")   # same video, different portion served
+        elif confound and any(_GENERIC.search(s) for s in stated):
             varied.insert(0, "presentation (the planned change; verify in the delivery playback window)")
         for s in stated:   # a compound change the catalog cannot split ("both X and Y")
             if re.search(r"\bboth\b[^.]*\band\b", s, re.I):
@@ -358,8 +367,12 @@ def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationR
     if not candidates:
         return None
     base = candidates[0]
-    if element == "opening scene":
-        base = next((ad for ad in candidates if _media_kind(ev.ads[ad].media_path) == "video"), base)
+    if element == "opening scene" or re.search(r"\bclip\b|video segment|opening", req.question, re.I):
+        # an opening edit belongs on a video with measured segments; prefer funded, else the clip the request names
+        with_segments = {ev.deliveries[g.delivery_id].ad_id for g in ev.segments if g.delivery_id in ev.deliveries}
+        videos = [ad for ad in [*candidates, *(p.ad_id for p in pairs)]
+                  if _media_kind(ev.ads[ad].media_path) == "video" and ad in with_segments]
+        base = videos[0] if videos else next((ad for ad in candidates if _media_kind(ev.ads[ad].media_path) == "video"), base)
     scope_id = next((a.scope_id for a in result.allocations if a.ad_id == base),
                     next((p.scope_id for p in pairs if p.ad_id == base), None))
     scope = ev.scope(scope_id) if scope_id else None

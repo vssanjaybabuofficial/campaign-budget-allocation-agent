@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from agent.allocator import AllocationResult, allocate
+from pathlib import Path
+
 from agent.comparisons import analyze_comparisons, propose_test
+from agent.creative import creative_recommendation, load_card, window
 from agent.data import Dataset, Request
 from agent.intent import build_intent
 from agent.llm import LLMClient
@@ -33,7 +36,7 @@ def _metric_out(p: PairMetrics) -> DecisionMetricOut:
 
 
 def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult,
-                   comparisons: list[dict] = ()) -> list[EvidenceRef]:
+                   comparisons: list[dict] = (), creative_recs: list[dict] = ()) -> list[EvidenceRef]:
     req = ev.request
     refs = [EvidenceRef(req.case_id, f"${req.budget_usd:g} budget; {req.secondary_metric} "
                                      f"{req.secondary_operator} {req.secondary_limit_pct:g}%")]
@@ -77,6 +80,14 @@ def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: Allocatio
                         add(snap.report_id, f"{arm['arm_id']} of {c['comparison_id']} ({d}): {value}")
         elif c.get("terms_source_id"):
             add(c["terms_source_id"], f"signed test terms: {c.get('cost_basis', '')}".strip())
+    for r in creative_recs:
+        for sid in r.get("supporting_source_ids") or [r["source_id"]]:
+            g = next((g for g in ev.segments if g.segment_report_id == sid), None)
+            if g:
+                add(sid, f"{window(g.segment_start_ms, g.segment_end_ms)} in {g.delivery_id}: {g.playbacks_at_start} "
+                         f"playbacks at start, {g.playbacks_at_end} at end, {g.cta_clicks} CTA clicks")
+            elif sid in ev.ads:
+                add(sid, f"{r['element']} of {sid}: {r.get('reference') or 'creative as served'}")
     return refs
 
 
@@ -99,7 +110,11 @@ def _template_rationale(ev: CaseEvidence, pairs: list[PairMetrics], result: Allo
     return text
 
 
-def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None) -> CasePlan:
+DEFAULT_CARDS_DIR = Path(__file__).resolve().parents[1] / "cache" / "creatives"
+
+
+def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
+              cards_dir: Path = DEFAULT_CARDS_DIR) -> CasePlan:
     """Evidence → intent → metrics → allocation (guardrail) → comparisons → plan.
 
     The LLM (if any) only shapes the intent; the allocation is computed afterwards
@@ -113,18 +128,29 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None) -> 
     eligible = {s.scope_id for s in ev.scopes if s.eligible}
     reported = [p for p in pairs if p.scope_id in eligible]   # gold reports eligible scopes only
     comparisons = analyze_comparisons(ev)
+    creative_recs: list[dict] = []
     if "test_design" in intent.asks:
         proposal = propose_test(ev, pairs, result, intent.test_element, intent.test_change)
         if proposal:
+            base = proposal["base_ad_variant_id"]
+            card = load_card(cards_dir, ev.ads[base].media_path)
+            ev.tool_calls.append({"tool": "get_creative_card", "args": {"ad_id": base, "media_path": ev.ads[base].media_path},
+                                  "records": int(card is not None)})
+            rec = creative_recommendation(ev, base, proposal["varied"][0], intent.test_change, card)
+            if rec:
+                creative_recs.append(rec)
+                if rec["element"] == "video opening":   # keep the test design consistent with the recommended edit
+                    proposal["varied"] = ["opening scene"]
+                    proposal["arms"] = [f"current {base} opening", f"{base} opening on the {rec['reference']} shot"]
             comparisons.append(proposal)
     return CasePlan(
         case_id=req.case_id,
         allocations=[AllocationOut(a.ad_id, a.scope_id, a.amount_usd) for a in result.allocations],
         unallocated_budget_usd=result.unallocated_usd,
         decision_metrics=[_metric_out(p) for p in reported],
-        creative_recommendations=[],
+        creative_recommendations=creative_recs,
         comparisons=comparisons,
-        evidence_refs=_evidence_refs(ev, reported, result, comparisons),
+        evidence_refs=_evidence_refs(ev, reported, result, comparisons, creative_recs),
         rationale=_template_rationale(ev, pairs, result),
         meta={"intent": intent.to_dict(), "tool_calls": ev.tool_calls,
               "llm_calls": client.records_since(calls_before) if client else []},

@@ -59,6 +59,31 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def cmd_build_creatives(args: argparse.Namespace) -> int:
+    """One-time, cached vision pass over the media the requests can reach."""
+    from agent.creative import build_card  # noqa: PLC0415 — only this command needs ffmpeg
+    ds = Dataset(args.dataset)
+    sql = "SELECT DISTINCT media_path FROM ads WHERE media_path != ''"
+    params: list[str] = []
+    if args.campaign:
+        sql += f" AND campaign_id IN ({','.join('?' * len(args.campaign))})"
+        params = list(args.campaign)
+    paths = [r[0] for r in ds.execute("ads", sql + " ORDER BY media_path", params)]
+    client = LLMClient(cache_dir=args.cache_dir, model=args.model, host=args.ollama_host)
+    failed = 0
+    for i, media_path in enumerate(paths, 1):
+        card = build_card(args.dataset, media_path, client, args.cache_dir / "creatives")
+        errors = [f for f in card.get("frames", []) if f.get("error")] + ([card] if card.get("error") else [])
+        failed += bool(errors)
+        n = len(card.get("frames", [])) or 1
+        print(f"[{i}/{len(paths)}] {media_path}: {card['kind']}, {n} view(s){' — ERRORS' if errors else ''}", file=sys.stderr)
+    u = client.usage_summary()
+    print(f"cards: {len(paths) - failed} ok, {failed} with errors (not cached); llm {u['calls']} calls "
+          f"({u['cached_calls']} cached), {u['prompt_tokens']} prompt + {u['completion_tokens']} completion tokens",
+          file=sys.stderr)
+    return 1 if failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="campaign-agent")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -72,6 +97,13 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--ollama-host", default=DEFAULT_HOST)
     run.add_argument("--cache-dir", type=Path, default=CODE_DIR / "cache")
     run.set_defaults(func=cmd_run)
+    bc = sub.add_parser("build-creatives", help="describe media once with the vision model (cached)")
+    bc.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    bc.add_argument("--campaign", action="append", help="limit to these campaign ids (repeatable)")
+    bc.add_argument("--model", default=DEFAULT_MODEL)
+    bc.add_argument("--ollama-host", default=DEFAULT_HOST)
+    bc.add_argument("--cache-dir", type=Path, default=CODE_DIR / "cache")
+    bc.set_defaults(func=cmd_build_creatives)
     args = parser.parse_args(argv)
     return args.func(args)
 
