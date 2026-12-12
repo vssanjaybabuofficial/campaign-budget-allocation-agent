@@ -197,8 +197,14 @@ def test_image_detail_satisfies_a_timestamp_or_detail_ask():
 
 
 def test_cta_edit_quotes_the_served_button(dataset_root):
-    (rec,) = _full_plan(dataset_root, "case_388").creative_recommendations
+    from agent.creative import creative_recommendation
+    rec = creative_recommendation(_ev(dataset_root, "case_02"), "ad_05", "CTA label", None, card=None)
     assert rec["element"] == "CTA label" and rec["reference"].startswith("Button reads “")
+
+
+def test_kept_cta_is_not_the_edit_even_when_the_question_cites_copy(dataset_root):
+    (rec,) = _full_plan(dataset_root, "case_388").creative_recommendations   # "Keep ... CTA fixed"
+    assert rec["element"] != "CTA label"
 
 
 def test_text_only_ad_quotes_its_copy_instead_of_nothing(dataset_root):

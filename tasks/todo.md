@@ -140,7 +140,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 - [ ] The reviewer's contradicting rationale for case_01 is rejected and the template is used.
 **Files:** `code/agent/writer.py`, `verifier.py`, `code/evaluation/verdicts.py`, tests
 
-### - [ ] T7f (important): Proposed tests follow the question
+### - [x] T7f (important): Proposed tests follow the question
 **Description:** Prefer the ad the question names. Never vary an element the question says to keep. Replace the placeholder "creative element named in the request" with a concrete element taken from the question or the catalog. Evaluate stated conditions such as "only if the current cohort has a settled count of zero".
 **Acceptance criteria:**
 - [ ] case_433 does not vary the CTA. The template cases (55, 83, 109, 124, 232) test the named ad or explain why no test applies. No placeholder remains in the full preview.

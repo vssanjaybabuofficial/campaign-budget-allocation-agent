@@ -1,4 +1,5 @@
 """T4: analyzed A/B comparisons, proposed tests, and test cost / timing feasibility."""
+import csv
 from datetime import date
 
 import pytest
@@ -219,3 +220,49 @@ def test_same_scope_arms_still_isolate(dataset_root):
 def test_finding_names_the_better_arm_on_the_objective(dataset_root):
     c = _full_analyzed(dataset_root, "case_219")["ab-test_219"]
     assert "arm_01 has the better cost per outcome" in c["finding"]      # $8.46 vs $11 within the eligible audience
+
+
+# --- T7f: proposed tests follow the question ------------------------------------------------------
+
+def _full_proposal(root, case_id):
+    plan = plan_case(Dataset(root), _req(root, case_id, "marketing_requests.csv"))
+    (p,) = [c for c in plan.comparisons if c["status"] == "proposed"]
+    return p
+
+
+def test_an_element_the_client_says_to_keep_is_never_varied(dataset_root):
+    p = _full_proposal(dataset_root, "case_433")       # "first line ... Keep the general PDF and current CTA"
+    assert p["varied"] == ["copy line"]
+    assert any("CTA" in h for h in p["held_fixed"])
+
+
+def test_keep_list_is_respected_across_the_template_family(dataset_root):
+    with open(dataset_root / "marketing_requests.csv", newline="", encoding="utf-8") as fh:
+        cases = [r["case_id"] for r in csv.DictReader(fh) if "Keep the currently approved cue" in r["question"]]
+    assert len(cases) == 30
+    for cid in cases:
+        varied = " ".join(_full_proposal(dataset_root, cid)["varied"]).lower()
+        for kept in ["cta", "audience", "placement", "offer", "destination"]:
+            assert kept not in varied, (cid, varied)
+
+
+def test_named_ad_with_a_settled_zero_cohort_gets_the_test(dataset_root):
+    p = _full_proposal(dataset_root, "case_55")       # ad_46 latest cohort: settled count 0
+    assert p["base_ad_variant_id"] == "ad_46"
+    assert (p["condition_met"], p["recommendation"]) == (True, "run")
+
+
+def test_named_ad_with_a_pending_cohort_holds_the_test(dataset_root):
+    p = _full_proposal(dataset_root, "case_83")       # ad_75 latest cohort: count still pending
+    assert p["base_ad_variant_id"] == "ad_75"
+    assert (p["condition_met"], p["recommendation"]) == (False, "hold")
+    assert "pending" in p["decision_rule"].lower()
+
+
+def test_no_proposal_uses_the_placeholder_element(dataset_root):
+    ds = Dataset(dataset_root)
+    for req in load_requests(dataset_root / "marketing_requests.csv"):
+        for c in plan_case(ds, req).comparisons:
+            if c["status"] == "proposed":
+                assert "named in the request" not in " ".join(c["varied"]), req.case_id
+                assert not set(c["varied"]) & set(c["held_fixed"]), req.case_id

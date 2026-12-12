@@ -364,15 +364,88 @@ _ELEMENTS = [
     (r"opening|first shot|opener|first scene", "opening scene"),
     (r"\bcta\b|button", "CTA label"),
     (r"framing|cup|still|image|photo|crop|artwork|render", "image composition"),
-    (r"sentence|line|copy|wording|message|caption|headline|instruction|cue|example", "copy line"),
+    (r"sentence|\bline\b|copy|wording|message|caption|headline|instruction|example", "copy line"),
 ]
+_KEPT_TO_LABEL = [(r"\bcta\b|button", "CTA label"), (r"copy|caption|headline|wording|\bline\b", "copy line"),
+                  (r"image|photo|still|artwork|render", "image composition"), (r"opening|video|\bclip\b", "opening scene")]
+_TEST_SENTENCE = re.compile(r"test|comparison|experiment|a/b|\bedit\b|variant|version|\barm", re.I)
 
 
-def _element(question: str) -> str:
-    for pat, label in _ELEMENTS:
-        if re.search(pat, question, re.I):
-            return label
-    return "creative element named in the request"
+def _sentences_of(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"(?<=[.?!])\s+", text) if s.strip()]
+
+
+def kept_items(question: str) -> list[str]:
+    """Things the request says to keep: 'Keep the general PDF and current CTA.' -> [general PDF, current CTA]."""
+    items = []
+    for s in _sentences_of(question):
+        m = re.match(r"keep\s+(?:the\s+)?(.*?)(?:\s+fixed\b.*|\s+unchanged\b.*)?[.?!]?$", s, re.I)
+        if m:
+            for part in re.split(r",\s*|\s+and\s+", m.group(1)):
+                part = re.sub(r"^(?:and|the|currently approved)\s+", "", part.strip(), flags=re.I).strip()
+                if part:
+                    items.append(part)
+    return items
+
+
+def _kept_labels(kept: list[str]) -> set[str]:
+    return {label for item in kept for pat, label in _KEPT_TO_LABEL if re.search(pat, item, re.I)}
+
+
+def _element(question: str) -> str | None:
+    """The element the request asks to change: earliest match in its test sentences, never a kept element."""
+    banned = _kept_labels(kept_items(question))
+    sentences = [s for s in _sentences_of(question) if not s.lower().startswith("keep")]
+    for pool in ([s for s in sentences if _TEST_SENTENCE.search(s)], sentences):
+        best = None
+        for i, sentence in enumerate(pool):
+            for pat, label in _ELEMENTS:
+                m = re.search(pat, sentence, re.I)
+                if m and label not in banned and (best is None or (i, m.start()) < best[0]):
+                    best = ((i, m.start()), label)
+        if best:
+            return best[1]
+    return None
+
+
+def _fallback_element(question: str, media_path: str) -> str:
+    banned = _kept_labels(kept_items(question))
+    kind = _media_kind(media_path)
+    order = {"video": ["opening scene", "copy line", "image composition"],
+             "image": ["image composition", "copy line", "opening scene"]}.get(kind, ["copy line", "image composition"])
+    return next((e for e in order if e not in banned), order[0])
+
+
+def _named_test_ad(question: str, ev: CaseEvidence) -> str | None:
+    m = re.search(r"\btest (?:for|on|of) (ad_\d+)", question, re.I)
+    if m and m.group(1) in ev.ads:
+        return m.group(1)
+    for sentence in _sentences_of(question):
+        if _TEST_SENTENCE.search(sentence):
+            ads = [a for a in re.findall(r"ad_\d+", sentence) if a in ev.ads and ev.ads[a].ad_source == "campaign"]
+            if len(ads) == 1:
+                return ads[0]
+    return None
+
+
+def _cohort_condition(ev: CaseEvidence, ad_id: str) -> dict[str, Any] | None:
+    """'... only if the current cohort has a settled count of zero': the ad's latest cohort must be confirmed at 0."""
+    if not re.search(r"only if the current cohort has a settled count of zero", ev.request.question, re.I):
+        return None
+    client = {s.scope_id for s in ev.scopes}
+    cohorts = sorted((d for d in ev.deliveries.values() if d.ad_id == ad_id and d.scope_id in client),
+                     key=lambda d: (d.delivery_date, d.delivery_id))
+    if not cohorts:
+        return {"condition_met": False, "state": f"{ad_id} has no visible cohort", "source": None}
+    current = cohorts[-1]
+    snap = ev.primary_for(current.delivery_id)
+    if snap is None:
+        state, met = f"{current.delivery_id} has no {ev.request.success_event.replace('_', ' ')} report", False
+    elif snap.status == "pending":
+        state, met = f"{current.delivery_id} is still pending" + (f" until {snap.settles_on}" if snap.settles_on else ""), False
+    else:
+        state, met = f"{current.delivery_id} settled at {snap.count}", snap.count == 0
+    return {"condition_met": met, "state": state, "source": snap.report_id if snap else current.delivery_id}
 
 
 def _result_needed_by(question: str, as_of: date) -> date | None:
@@ -392,18 +465,23 @@ def _case_test_terms(ev: CaseEvidence) -> TestTerms | None:
 def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult,
                  element: str | None = None, change: str | None = None) -> dict[str, Any] | None:
     req = ev.request
+    kept = kept_items(req.question)
+    if element and element in _kept_labels(kept):
+        element = None                                   # the LLM may not pick what the client said to keep
     element = element or _element(req.question)
     funded = [a.ad_id for a in result.allocations]
     candidates = funded or [p.ad_id for p in pairs]
-    if not candidates:
+    named = _named_test_ad(req.question, ev)
+    if not candidates and not named:
         return None
-    base = candidates[0]
-    if element == "opening scene" or re.search(r"\bclip\b|video segment|opening", req.question, re.I):
+    base = named or candidates[0]
+    if not named and (element == "opening scene" or re.search(r"\bclip\b|video segment|opening", req.question, re.I)):
         # an opening edit belongs on a video with measured segments; prefer funded, else the clip the request names
         with_segments = {ev.deliveries[g.delivery_id].ad_id for g in ev.segments if g.delivery_id in ev.deliveries}
         videos = [ad for ad in [*candidates, *(p.ad_id for p in pairs)]
                   if _media_kind(ev.ads[ad].media_path) == "video" and ad in with_segments]
         base = videos[0] if videos else next((ad for ad in candidates if _media_kind(ev.ads[ad].media_path) == "video"), base)
+    element = element or _fallback_element(req.question, ev.ads[base].media_path)
     scope_id = next((a.scope_id for a in result.allocations if a.ad_id == base),
                     next((p.scope_id for p in pairs if p.ad_id == base), None))
     scope = ev.scope(scope_id) if scope_id else None
@@ -412,6 +490,7 @@ def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationR
     clash = {"CTA label": {"CTA label"}, "copy line": {"copy"}, "image composition": {"media asset"},
              "opening scene": {"media asset"}}.get(element, set())
     held = [h for h in held if h not in clash]
+    held += [k for k in kept if k not in held and not re.search(re.escape(element), k, re.I)]
     outcome = req.success_event.replace("_", " ")
     primary_goal = {"cost_per_outcome": f"lowers cost per {outcome}",
                     "net_value": "raises net value after returns",
@@ -419,11 +498,20 @@ def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationR
     rule = (f"Switch to the revised {element} only if it {primary_goal} versus the current version and "
             f"{req.secondary_metric.replace('_', ' ')} stays {OP_WORDS.get(req.secondary_operator, req.secondary_operator)} "
             f"{_pct(req.secondary_limit_pct)} once both arms settle; otherwise keep the current {base}.")
+    condition = _cohort_condition(ev, base)
+    if condition and not condition["condition_met"]:
+        rule = (f"Hold this test: the request runs it only if the current cohort has a settled count of zero, and "
+                f"{condition['state']}. Revisit when it settles. Once run: " + rule)
     proposal: dict[str, Any] = {
         "status": "proposed", "comparison_id": None,
         "arms": [f"current {base} {element}", f"{base}: {change.rstrip('.')}" if change else f"{base} with a revised {element}"],
         "varied": [element], "held_fixed": held, "decision_rule": rule, "base_ad_variant_id": base,
     }
+    if condition:
+        proposal.update({"condition": "current cohort has a settled count of zero",
+                         "condition_met": condition["condition_met"], "condition_state": condition["state"],
+                         "condition_source_id": condition["source"],
+                         "recommendation": "run" if condition["condition_met"] else "hold"})
     terms = terms_from_question(req.question) or _case_test_terms(ev)
     if terms:
         rollout = sum(a.amount_usd for a in result.allocations)
