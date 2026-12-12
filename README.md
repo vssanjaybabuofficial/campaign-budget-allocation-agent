@@ -29,7 +29,7 @@ Build your agent and evaluator in `code/`. Use the Python starter files or anoth
 - Generate one campaign plan for each request in `dataset/marketing_requests.csv`. Write the generated file to `output.csv` in the repository root.
 - Run your evaluator on the agent traces for the scored requests and include the results in `code.zip`.
 
-After implementing the Python starter, run it with the command below.
+From the repository root, run the Python starter with:
 
 ```bash
 python3 code/main.py
