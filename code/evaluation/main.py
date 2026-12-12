@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import sys
 from collections import Counter
 from pathlib import Path
@@ -41,6 +42,21 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_usage(args: argparse.Namespace) -> int:
+    from evaluation.usage import build_usage, render_usage  # noqa: PLC0415
+    pre = None
+    if args.preprocessing and args.preprocessing.exists():
+        raw = json.loads(args.preprocessing.read_text(encoding="utf-8"))
+        pre = {"calls": raw["calls"], "model": raw.get("model"),
+               "prompt_tokens": raw["prompt_tokens"] + raw.get("cached_prompt_tokens", 0),
+               "completion_tokens": raw["completion_tokens"] + raw.get("cached_completion_tokens", 0)}
+    md = render_usage(build_usage(args.traces, preprocessing=pre))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(md, encoding="utf-8")
+    print(f"usage report -> {args.out}", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="campaign-evaluator")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -52,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--out", type=Path, default=EVAL_DIR / "evaluation.md")
     ev.add_argument("--title", default="Evaluation")
     ev.set_defaults(func=cmd_evaluate)
+    us = sub.add_parser("usage", help="token usage and cost report from a run's traces")
+    us.add_argument("--traces", type=Path, required=True)
+    us.add_argument("--preprocessing", type=Path, default=None, help="creative-card usage JSON")
+    us.add_argument("--out", type=Path, default=EVAL_DIR / "usage_report.md")
+    us.set_defaults(func=cmd_usage)
     args = parser.parse_args(argv)
     return args.func(args)
 

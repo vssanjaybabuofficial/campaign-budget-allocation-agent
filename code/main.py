@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import sys
 from pathlib import Path
 
@@ -67,6 +68,8 @@ def cmd_build_creatives(args: argparse.Namespace) -> int:
         n = len(card.get("frames", [])) or 1
         print(f"[{i}/{len(paths)}] {media_path}: {card['kind']}, {n} view(s){' — ERRORS' if errors else ''}", file=sys.stderr)
     u = client.usage_summary()
+    (args.cache_dir / "creatives").mkdir(parents=True, exist_ok=True)
+    (args.cache_dir / "creatives" / "_usage.json").write_text(json.dumps(u, indent=1), encoding="utf-8")
     print(f"cards: {len(paths) - failed} ok, {failed} with errors (not cached); llm {u['calls']} calls "
           f"({u['cached_calls']} cached), {u['prompt_tokens']} prompt + {u['completion_tokens']} completion tokens",
           file=sys.stderr)
