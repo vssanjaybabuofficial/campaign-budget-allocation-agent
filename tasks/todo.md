@@ -29,7 +29,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 **Files:** `code/agent/metrics.py`, `code/agent/allocator.py`, `code/agent/verifier.py`, `code/agent/schema.py`, `code/main.py`
 **Scope:** M
 
-### - [ ] T3: Evaluator v0 (independent recompute, golden diff, verdicts, guardrail traps)
+### - [x] T3: Evaluator v0 (independent recompute, golden diff, verdicts, guardrail traps)
 **Description:** `evaluation/main.py` recomputes the metrics with its own SQL (no import of `agent/`), compares against gold where it exists, and writes PASS, WARN or FAIL with reasons to `evaluation.md`. A trap runner feeds it known-bad plans.
 **Acceptance criteria:**
 - [ ] case_01 → PASS. Bad plans (over budget, ineligible scope, leaked source, failing secondary funded, decoy event as primary) each → FAIL with the right reason.

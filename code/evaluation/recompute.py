@@ -1,0 +1,203 @@
+"""Independent ground truth for one request, straight from the raw SQLite files.
+
+Deliberately shares no code with `agent/`: different query style (one attached
+connection + window functions), its own request parsing and its own formulas.
+If both sides agree, it is because the data says so, not because they share a bug.
+"""
+from __future__ import annotations
+
+import math
+import sqlite3
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+DBS = ["case_scopes", "ads", "delivery_report", "outcome_reports", "secondary_reports",
+       "ab_tests", "ad_limits", "video_segment_metrics"]
+
+_CMP = {"<=": lambda v, l: v <= l, "<": lambda v, l: v < l, ">=": lambda v, l: v >= l,
+        ">": lambda v, l: v > l, "==": lambda v, l: v == l}
+
+
+@dataclass
+class PairTruth:
+    ad_id: str
+    scope_id: str
+    delivery_ids: list[str]
+    spend_usd: float
+    outcomes: int | None
+    primary_value: float | None
+    primary_status: str
+    secondary_value: float | None
+    secondary_status: str
+    meets_limit: bool | None
+    decoy_counts: dict[str, int] = field(default_factory=dict)   # other event -> pooled count
+
+
+@dataclass(frozen=True)
+class Req:
+    case_id: str
+    campaign_id: str
+    as_of: str
+    budget_usd: float
+    objective: str
+    success_event: str
+    outcome_value_usd: float
+    incentive_cost_usd: float
+    secondary_metric: str
+    operator: str
+    limit_pct: float
+
+    @classmethod
+    def from_row(cls, r: dict[str, str]) -> "Req":
+        num = lambda k: float(r[k]) if r.get(k) not in (None, "") else 0.0
+        return cls(r["case_id"], r["campaign_id"], date.fromisoformat(r["as_of"]).isoformat(),
+                   float(r["budget_usd"]), r["objective"], r["success_event"], num("outcome_value_usd"),
+                   num("incentive_cost_usd"), r["secondary_metric"], r["secondary_operator"],
+                   float(r["secondary_limit_pct"]))
+
+
+class Truth:
+    def __init__(self, root: Path, request_row: dict[str, str]):
+        self.req = Req.from_row(request_row)
+        self.con = sqlite3.connect("file::memory:", uri=True)
+        self.con.row_factory = sqlite3.Row
+        for db in DBS:
+            path = (Path(root) / f"{db}.sqlite").resolve()
+            self.con.execute(f"ATTACH DATABASE 'file:{path}?mode=ro' AS {db}")
+        self.scopes = {r["scope_id"]: dict(r) for r in self._q(
+            "SELECT * FROM case_scopes.case_scopes WHERE case_id = ?", self.req.case_id)}
+        self._pairs: dict[tuple[str, str], PairTruth] | None = None
+
+    def _q(self, sql: str, *params) -> list[sqlite3.Row]:
+        return self.con.execute(sql, params).fetchall()
+
+    # -- metrics ---------------------------------------------------------------
+    def pairs(self) -> dict[tuple[str, str], PairTruth]:
+        if self._pairs is not None:
+            return self._pairs
+        a = self.req.as_of
+        scope_ids = list(self.scopes)
+        marks = ",".join("?" * len(scope_ids)) or "NULL"
+        deliveries = self._q(
+            f"SELECT delivery_id, scope_id, ad_id, spend_usd FROM delivery_report.delivery_report "
+            f"WHERE scope_id IN ({marks}) AND delivery_date <= ?", *scope_ids, a)
+        outcomes = self._q(
+            "SELECT delivery_id, event, count FROM (SELECT *, ROW_NUMBER() OVER "
+            "(PARTITION BY delivery_id, event ORDER BY reported_on DESC, report_id DESC) AS rn "
+            "FROM outcome_reports.outcome_reports WHERE reported_on <= ?) WHERE rn = 1", a)
+        secondary = self._q(
+            "SELECT delivery_id, numerator, denominator FROM (SELECT *, ROW_NUMBER() OVER "
+            "(PARTITION BY delivery_id, metric ORDER BY reported_on DESC, report_id DESC) AS rn "
+            "FROM secondary_reports.secondary_reports WHERE reported_on <= ? AND metric = ?) WHERE rn = 1",
+            a, self.req.secondary_metric)
+
+        out_by = defaultdict(dict)
+        for r in outcomes:
+            out_by[r["delivery_id"]][r["event"]] = r["count"]
+        sec_by = {r["delivery_id"]: (r["numerator"], r["denominator"]) for r in secondary}
+
+        groups = defaultdict(list)
+        for d in deliveries:
+            groups[(d["ad_id"], d["scope_id"])].append(d)
+
+        result = {}
+        for key, ds in groups.items():
+            ids = [d["delivery_id"] for d in ds]
+            spend = round(sum(d["spend_usd"] for d in ds), 2)
+            counts = [out_by[i].get(self.req.success_event, "missing") for i in ids]
+            if "missing" in counts:
+                outcomes_n, p_val, p_status = None, None, "unavailable"
+            elif None in counts:
+                outcomes_n, p_val, p_status = None, None, "pending"
+            else:
+                outcomes_n = sum(counts)
+                p_val, p_status = self._primary_value(outcomes_n, spend)
+
+            secs = [sec_by.get(i) for i in ids]
+            if any(s is None for s in secs):
+                s_val, s_status = None, "unavailable"
+            elif any(s[0] is None for s in secs):
+                s_val, s_status = None, "pending"
+            elif sum(s[1] for s in secs) == 0:
+                s_val, s_status = None, "unavailable"
+            else:
+                s_val = round(100.0 * sum(s[0] for s in secs) / sum(s[1] for s in secs), 2)
+                s_status = "confirmed"
+            meets = None if s_val is None else _CMP[self.req.operator](s_val, self.req.limit_pct)
+
+            decoys = {}
+            other_events = set().union(*(out_by[i].keys() for i in ids)) - {self.req.success_event}
+            for ev in other_events:
+                vals = [out_by[i].get(ev) for i in ids]
+                if all(isinstance(v, int) for v in vals):
+                    decoys[ev] = sum(vals)
+
+            result[key] = PairTruth(key[0], key[1], ids, spend, outcomes_n, p_val, p_status,
+                                    s_val, s_status, meets, decoys)
+        self._pairs = result
+        return result
+
+    def _primary_value(self, outcomes: int, spend: float) -> tuple[float | None, str]:
+        obj = self.req.objective
+        if obj == "cost_per_outcome":
+            return (None, "unavailable") if outcomes == 0 else (round(spend / outcomes, 2), "confirmed")
+        if obj == "max_confirmed_outcomes":
+            return float(outcomes), "confirmed"
+        if obj == "net_value":
+            return round(outcomes * (self.req.outcome_value_usd - self.req.incentive_cost_usd) - spend, 2), "confirmed"
+        return None, "unavailable"
+
+    def primary_value_with(self, outcomes: int, spend: float) -> float | None:
+        return self._primary_value(outcomes, spend)[0]
+
+    # -- caps --------------------------------------------------------------------
+    def ad_limit_usd(self, scope_id: str, ad_id: str) -> float:
+        rows = self._q(
+            "SELECT max_spend_usd, remaining_capacity FROM (SELECT *, ROW_NUMBER() OVER "
+            "(PARTITION BY scope_id, ad_id ORDER BY effective_on DESC, reported_on DESC, limit_id DESC) AS rn "
+            "FROM ad_limits.ad_limits WHERE scope_id = ? AND ad_id = ? AND reported_on <= ? AND effective_on <= ?) "
+            "WHERE rn = 1", scope_id, ad_id, self.req.as_of, self.req.as_of)
+        if not rows:
+            return math.inf
+        max_spend, capacity = rows[0]["max_spend_usd"], rows[0]["remaining_capacity"]
+        if max_spend is not None:
+            return max_spend
+        pair = self.pairs().get((ad_id, scope_id))
+        if capacity is not None and pair and pair.outcomes:
+            return capacity * pair.spend_usd / pair.outcomes
+        return math.inf
+
+    # -- sources -----------------------------------------------------------------
+    _DATED = {
+        "outcome-report_": "SELECT reported_on FROM outcome_reports.outcome_reports WHERE report_id = ?",
+        "secondary-report_": "SELECT reported_on FROM secondary_reports.secondary_reports WHERE report_id = ?",
+        "ad-limit_": "SELECT reported_on FROM ad_limits.ad_limits WHERE limit_id = ?",
+        "video-segment_": "SELECT reported_on FROM video_segment_metrics.video_segment_metrics WHERE segment_report_id = ?",
+        "ab-test_": "SELECT MAX(reported_on) FROM ab_tests.ab_tests WHERE comparison_id = ? HAVING COUNT(*) > 0",
+        "delivery_": "SELECT delivery_date FROM delivery_report.delivery_report WHERE delivery_id = ?",
+    }
+    _UNDATED = {
+        "scope_": "SELECT 1 FROM case_scopes.case_scopes WHERE scope_id = ?",
+        "ad_": "SELECT 1 FROM ads.ads WHERE ad_id = ?",
+        "campaign_": "SELECT 1 FROM ads.ads WHERE campaign_id = ?",
+        "arm_": "SELECT 1 FROM ab_tests.ab_tests WHERE arm_id = ?",
+    }
+
+    def source_status(self, source_id: str) -> str:
+        """'ok' | 'after_cutoff' | 'unknown' | 'unrecognized'."""
+        if source_id == self.req.case_id:
+            return "ok"
+        for prefix, sql in self._DATED.items():
+            if source_id.startswith(prefix):
+                rows = self._q(sql, source_id)
+                if not rows or rows[0][0] is None:
+                    return "unknown"
+                return "ok" if rows[0][0] <= self.req.as_of else "after_cutoff"
+        for prefix, sql in self._UNDATED.items():
+            if source_id.startswith(prefix):
+                return "ok" if self._q(sql, source_id) else "unknown"
+        if source_id.startswith("case_"):
+            return "unknown"
+        return "unrecognized"

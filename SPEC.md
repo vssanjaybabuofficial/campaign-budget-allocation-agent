@@ -82,8 +82,8 @@ Creatives:    .venv/bin/python code/main.py build-creatives          # one-time,
 Sample run:   .venv/bin/python code/main.py run --input dataset/sample_marketing_requests.csv --out code/out/sample_output.csv
 Full run:     .venv/bin/python code/main.py run --input dataset/marketing_requests.csv --out output.csv --workers 4
 No-LLM run:   .venv/bin/python code/main.py run ... --no-llm         # templates only (fallback / CI)
-Evaluate:     .venv/bin/python code/evaluation/main.py --pred output.csv --requests dataset/marketing_requests.csv \
-                 --gold-pred code/out/sample_output.csv --gold dataset/sample_output.csv
+Evaluate:     .venv/bin/python code/evaluation/main.py evaluate --pred output.csv --requests dataset/marketing_requests.csv \
+                 [--gold dataset/sample_output.csv] [--out code/evaluation/evaluation.md]
 Usage report: .venv/bin/python code/evaluation/main.py usage --traces code/traces > code/evaluation/usage_report.md
 Tests:        .venv/bin/python -m pytest code/tests -q
 ```

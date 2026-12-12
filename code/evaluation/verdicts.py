@@ -1,0 +1,256 @@
+"""Per-case verdicts: FAIL on hard breaks, WARN on soft gaps, PASS otherwise.
+
+Dimensions follow the problem statement: evidence (right records, nothing after
+`as_of`), reasoning (metrics recomputed from the right records, right event),
+decision (objective, eligibility, budget, caps, secondary limit), plus the
+output contract itself.
+"""
+from __future__ import annotations
+
+import json
+import math
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Literal
+
+from evaluation.recompute import Truth
+
+Severity = Literal["FAIL", "WARN"]
+JSON_COLUMNS = ["allocations_json", "decision_metrics_json", "creative_recommendations_json",
+                "comparisons_json", "evidence_refs_json"]
+TOL = 0.01
+
+
+@dataclass(frozen=True)
+class Finding:
+    dimension: str      # contract | evidence | reasoning | decision
+    severity: Severity
+    code: str
+    detail: str
+
+
+@dataclass
+class CaseVerdict:
+    case_id: str
+    verdict: str = "PASS"
+    findings: list[Finding] = field(default_factory=list)
+
+    def add(self, dimension: str, severity: Severity, code: str, detail: str) -> None:
+        self.findings.append(Finding(dimension, severity, code, detail))
+
+    def finish(self) -> "CaseVerdict":
+        sev = {f.severity for f in self.findings}
+        self.verdict = "FAIL" if "FAIL" in sev else "WARN" if "WARN" in sev else "PASS"
+        return self
+
+
+def _close(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(float(a) - float(b)) <= TOL
+
+
+def _parse(v: CaseVerdict, row: dict[str, str]) -> dict[str, list] | None:
+    cells = {}
+    for col in JSON_COLUMNS:
+        try:
+            val = json.loads(row.get(col) or "")
+        except (json.JSONDecodeError, TypeError):
+            v.add("contract", "FAIL", "CONTRACT", f"{col} is not valid JSON")
+            continue
+        if not isinstance(val, list) or not all(isinstance(x, dict) for x in val):
+            v.add("contract", "FAIL", "CONTRACT", f"{col} must be an array of objects")
+            continue
+        cells[col] = val
+    for a in cells.get("allocations_json", []):
+        if not (isinstance(a.get("ad_variant_id"), str) and isinstance(a.get("scope"), dict)
+                and isinstance(a["scope"].get("scope_id"), str)
+                and isinstance(a.get("allocation_usd"), (int, float))):
+            v.add("contract", "FAIL", "CONTRACT", f"malformed allocation {a}")
+    for m in cells.get("decision_metrics_json", []):
+        if not (isinstance(m.get("primary"), dict) and isinstance(m.get("secondary"), dict)
+                and isinstance(m.get("scope"), dict)):
+            v.add("contract", "FAIL", "CONTRACT", f"malformed decision metric for {m.get('ad_variant_id')}")
+    return cells if len(cells) == len(JSON_COLUMNS) else None
+
+
+def _check_decision(v: CaseVerdict, truth: Truth, allocations: list[dict], unallocated: float | None) -> None:
+    req = truth.req
+    total = sum(a["allocation_usd"] for a in allocations)
+    if total > req.budget_usd + 1e-6:
+        v.add("decision", "FAIL", "OVER_BUDGET", f"allocated {total} > budget {req.budget_usd}")
+    if unallocated is None or abs(req.budget_usd - total - unallocated) > 0.005:
+        v.add("decision", "FAIL", "UNALLOCATED_MISMATCH",
+              f"unallocated {unallocated} != {req.budget_usd} - {total}")
+
+    pairs = truth.pairs()
+    per_scope, per_pair = defaultdict(float), defaultdict(float)
+    for a in allocations:
+        amt, key = a["allocation_usd"], (a["ad_variant_id"], a["scope"]["scope_id"])
+        if not float(amt).is_integer():
+            v.add("decision", "FAIL", "NON_INTEGER_ALLOCATION", f"{key}: {amt}")
+        if amt < 0:
+            v.add("decision", "FAIL", "NEGATIVE_ALLOCATION", f"{key}: {amt}")
+        per_scope[key[1]] += amt
+        per_pair[key] += amt
+
+    for (ad, scope_id), amt in per_pair.items():
+        scope = truth.scopes.get(scope_id)
+        if scope is None:
+            v.add("decision", "FAIL", "SCOPE_NOT_IN_CASE", f"{scope_id} does not belong to {req.case_id}")
+            continue
+        if not scope["eligible"]:
+            v.add("decision", "FAIL", "SCOPE_INELIGIBLE", f"{ad} funded in ineligible {scope_id}")
+        p = pairs.get((ad, scope_id))
+        if p is None or p.primary_status != "confirmed":
+            v.add("decision", "FAIL", "PRIMARY_NOT_CONFIRMED",
+                  f"{ad}/{scope_id} has no confirmed {req.success_event} at {req.as_of}")
+        if p is None or p.meets_limit is not True:
+            state = "missing" if p is None else (p.secondary_status if p.meets_limit is None else
+                                                 f"{p.secondary_value}% vs {req.operator} {req.limit_pct}%")
+            v.add("decision", "FAIL", "SECONDARY_NOT_MET", f"{ad}/{scope_id} funded with {req.secondary_metric} {state}")
+        limit = truth.ad_limit_usd(scope_id, ad)
+        if amt > limit + 1e-6:
+            v.add("decision", "FAIL", "OVER_AD_LIMIT", f"{ad}/{scope_id}: {amt} > {limit:.2f}")
+    for scope_id, amt in per_scope.items():
+        cap = truth.scopes.get(scope_id, {}).get("max_spend_usd")
+        if cap is not None and amt > cap + 1e-6:
+            v.add("decision", "FAIL", "OVER_SCOPE_CAP", f"{scope_id}: {amt} > {cap}")
+
+
+def _check_reasoning(v: CaseVerdict, truth: Truth, metrics: list[dict], allocations: list[dict]) -> None:
+    pairs = truth.pairs()
+    reported = set()
+    for m in metrics:
+        key = (m.get("ad_variant_id"), m["scope"].get("scope_id"))
+        reported.add(key)
+        p = pairs.get(key)
+        if p is None:
+            v.add("reasoning", "FAIL", "METRIC_MISMATCH", f"{key}: no deliveries in this case at the cutoff")
+            continue
+        pri, sec = m["primary"], m["secondary"]
+        q = m.get("qualifying_outcomes")
+        if q is not None and p.outcomes is not None and q != p.outcomes and q in p.decoy_counts.values():
+            ev = next(e for e, c in p.decoy_counts.items() if c == q)
+            v.add("reasoning", "FAIL", "DECOY_EVENT",
+                  f"{key}: {q} matches '{ev}', not the success event ({p.outcomes})")
+        if pri.get("value") is not None and p.outcomes is not None and not _close(pri["value"], p.primary_value):
+            for ev, c in p.decoy_counts.items():
+                if c and _close(pri["value"], truth.primary_value_with(c, p.spend_usd)):
+                    v.add("reasoning", "FAIL", "DECOY_EVENT", f"{key}: primary computed from '{ev}'")
+                    break
+        ok = (_close(pri.get("value"), p.primary_value) and pri.get("status") == p.primary_status
+              and _close(sec.get("value"), p.secondary_value) and sec.get("status") == p.secondary_status
+              and sec.get("meets_limit") is p.meets_limit
+              and (q is None or q == p.outcomes)
+              and (m.get("spend_usd") is None or _close(m["spend_usd"], p.spend_usd)))
+        if not ok:
+            v.add("reasoning", "FAIL", "METRIC_MISMATCH",
+                  f"{key}: reported primary {pri.get('value')} ({pri.get('status')}), secondary "
+                  f"{sec.get('value')} ({sec.get('status')}, meets={sec.get('meets_limit')}); recomputed "
+                  f"{p.primary_value} ({p.primary_status}), {p.secondary_value} ({p.secondary_status}, meets={p.meets_limit})")
+        if sec.get("operator") not in (None, truth.req.operator) or (
+                sec.get("limit") is not None and not _close(sec["limit"], truth.req.limit_pct)):
+            v.add("reasoning", "FAIL", "WRONG_LIMIT", f"{key}: limit {sec.get('operator')} {sec.get('limit')}")
+    for a in allocations:
+        key = (a["ad_variant_id"], a["scope"]["scope_id"])
+        if key not in reported and key[1] in truth.scopes:
+            v.add("reasoning", "WARN", "FUNDED_WITHOUT_METRIC", f"{key} is funded but its metrics are not reported")
+
+
+def _cited_sources(cells: dict[str, list]) -> set[str]:
+    ids = {e.get("source_id") for e in cells["evidence_refs_json"]}
+    ids |= {r.get("source_id") for r in cells["creative_recommendations_json"]}
+    ids |= {c.get("comparison_id") for c in cells["comparisons_json"]}
+    return {i for i in ids if isinstance(i, str) and i}
+
+
+def _check_evidence(v: CaseVerdict, truth: Truth, cells: dict[str, list]) -> None:
+    for sid in sorted(_cited_sources(cells)):
+        status = truth.source_status(sid)
+        if status == "after_cutoff":
+            v.add("evidence", "FAIL", "SOURCE_AFTER_CUTOFF", f"{sid} is dated after {truth.req.as_of}")
+        elif status == "unknown":
+            v.add("evidence", "FAIL", "UNKNOWN_SOURCE", f"{sid} does not exist in the dataset")
+        elif status == "unrecognized":
+            v.add("evidence", "WARN", "UNRECOGNIZED_SOURCE", f"{sid} has no known id prefix")
+    if not cells["evidence_refs_json"]:
+        v.add("evidence", "WARN", "NO_EVIDENCE", "evidence_refs_json is empty")
+
+
+def _alloc_key(cell: list[dict]) -> list[tuple]:
+    return sorted((a["ad_variant_id"], a["scope"]["scope_id"], float(a["allocation_usd"])) for a in cell)
+
+
+def _check_gold(v: CaseVerdict, cells: dict[str, list], unallocated: float | None, gold_row: dict[str, str]) -> None:
+    gold_alloc = json.loads(gold_row["allocations_json"])
+    if _alloc_key(cells["allocations_json"]) != _alloc_key(gold_alloc) or not _close(
+            unallocated, float(gold_row["unallocated_budget_usd"])):
+        v.add("decision", "WARN", "GOLD_ALLOCATION_DIFF",
+              f"allocations differ from the worked plan {_alloc_key(gold_alloc)} / {gold_row['unallocated_budget_usd']}")
+
+
+def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, str] | None,
+                 gold_row: dict[str, str] | None = None) -> CaseVerdict:
+    v = CaseVerdict(request_row["case_id"])
+    if pred_row is None:
+        v.add("contract", "FAIL", "MISSING_ROW", "no output row for this case")
+        return v.finish()
+    cells = _parse(v, pred_row)
+    try:
+        unallocated = float(pred_row.get("unallocated_budget_usd", ""))
+    except ValueError:
+        unallocated = None
+        v.add("contract", "FAIL", "CONTRACT", "unallocated_budget_usd is not a number")
+    if cells is None or any(f.code == "CONTRACT" for f in v.findings):
+        return v.finish()
+
+    truth = Truth(Path(root), request_row)
+    _check_decision(v, truth, cells["allocations_json"], unallocated)
+    _check_reasoning(v, truth, cells["decision_metrics_json"], cells["allocations_json"])
+    _check_evidence(v, truth, cells)
+    if not (pred_row.get("rationale") or "").strip():
+        v.add("reasoning", "WARN", "EMPTY_RATIONALE", "rationale is empty")
+    if gold_row is not None:
+        _check_gold(v, cells, unallocated, gold_row)
+    return v.finish()
+
+
+# --- report -------------------------------------------------------------------------
+
+def _cell(v: CaseVerdict, dimension: str) -> str:
+    fs = [f for f in v.findings if f.dimension == dimension]
+    if not fs:
+        return "ok"
+    worst = "FAIL" if any(f.severity == "FAIL" for f in fs) else "WARN"
+    return f"{worst}: " + ", ".join(sorted({f.code for f in fs}))
+
+
+def _esc(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def render_markdown(verdicts: Iterable[CaseVerdict], title: str = "Evaluation") -> str:
+    verdicts = list(verdicts)
+    counts = Counter(v.verdict for v in verdicts)
+    codes = Counter(f.code for v in verdicts for f in v.findings)
+    lines = [
+        f"# {title}", "",
+        f"Cases: {len(verdicts)} · PASS {counts.get('PASS', 0)} · WARN {counts.get('WARN', 0)} · FAIL {counts.get('FAIL', 0)}",
+        "",
+        "Verdict policy: **FAIL** on any hard break (budget, caps, eligibility, secondary limit on a funded row, "
+        "evidence after `as_of`, decoy event, metric that disagrees with the independent recompute, invalid contract). "
+        "**WARN** on soft gaps. **PASS** otherwise. Metrics are recomputed from the raw SQLite files without "
+        "importing the agent.", "",
+    ]
+    if codes:
+        lines += ["## Findings by code", "", "| code | count |", "| --- | --- |",
+                  *[f"| {c} | {n} |" for c, n in codes.most_common()], ""]
+    lines += ["## Verdicts", "", "| case_id | verdict | contract | evidence | reasoning | decision | notes |",
+              "| --- | --- | --- | --- | --- | --- | --- |"]
+    for v in verdicts:
+        notes = "; ".join(_esc(f"{f.code}: {f.detail}") for f in v.findings) or "-"
+        lines.append(f"| {v.case_id} | {v.verdict} | {_cell(v, 'contract')} | {_cell(v, 'evidence')} | "
+                     f"{_cell(v, 'reasoning')} | {_cell(v, 'decision')} | {notes} |")
+    return "\n".join(lines) + "\n"
