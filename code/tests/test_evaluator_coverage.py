@@ -1,0 +1,177 @@
+"""T4: evaluator checks for comparisons and question coverage.
+
+Coverage = what the question asks for (A/B finding, test design, test cost,
+test timing, video timestamp, extra calculation) and whether the row answers it.
+The detector is calibrated on the worked samples: the gold rows must raise no
+coverage warning, and an agent row stripped of an answer must.
+"""
+import csv
+import json
+import re
+
+import pytest
+
+from agent.data import Dataset, load_requests
+from agent.pipeline import plan_case
+from agent.schema import to_row
+from evaluation.coverage import detect_asks
+from evaluation.verdicts import evaluate_row, render_markdown
+
+COVERAGE_CODES = {"MISSING_AB_FINDING", "MISSING_TEST_DESIGN", "MISSING_TEST_COST", "MISSING_TEST_TIMING",
+                  "MISSING_TIMESTAMP", "MISSING_CALCULATION"}
+
+
+@pytest.fixture(scope="module")
+def requests_(dataset_root):
+    with open(dataset_root / "sample_marketing_requests.csv", newline="", encoding="utf-8") as fh:
+        return {r["case_id"]: r for r in csv.DictReader(fh)}
+
+
+@pytest.fixture(scope="module")
+def gold(dataset_root):
+    with open(dataset_root / "sample_output.csv", newline="", encoding="utf-8") as fh:
+        return {r["case_id"]: r for r in csv.DictReader(fh)}
+
+
+def _agent_row(root, case_id):
+    req = next(r for r in load_requests(root / "sample_marketing_requests.csv") if r.case_id == case_id)
+    return to_row(plan_case(Dataset(root), req))
+
+
+def _codes(v):
+    return {f.code for f in v.findings}
+
+
+# --- the ask detector ---------------------------------------------------------------
+
+@pytest.mark.parametrize("case_id,expected", [
+    ("case_01", {"test_design", "timestamp"}),
+    ("case_34", {"test_design", "timestamp"}),
+    ("case_636", {"test_design", "test_cost"}),
+    ("case_637", {"test_design", "test_cost"}),
+    ("case_32", {"test_design"}),
+    ("case_05", {"calculation"}),
+    ("case_21", {"calculation"}),
+    ("case_02", set()),
+])
+def test_detects_what_the_question_asks_for(requests_, case_id, expected):
+    assert expected <= detect_asks(requests_[case_id]["question"])
+
+
+def test_stress_test_wording_is_a_calculation_not_a_test_design(requests_):
+    asks = detect_asks(requests_["case_08"]["question"])     # "stress-test its reviewed return rate"
+    assert "calculation" in asks and "test_design" not in asks
+
+
+def test_test_whether_is_not_a_test_design(requests_):
+    assert "test_design" not in detect_asks(requests_["case_28"]["question"])
+
+
+def test_timing_ask_needs_a_result_date():
+    q = "Price the London video experiment from the signed production note and say whether both arms can settle by December 13."
+    assert {"test_design", "test_cost", "test_timing"} <= detect_asks(q)
+
+
+# --- calibration: gold rows answer everything they are asked ---------------------------
+
+def test_gold_rows_raise_no_coverage_warning(dataset_root, requests_, gold):
+    leaks = {}
+    for cid, req in requests_.items():
+        codes = _codes(evaluate_row(dataset_root, req, gold[cid])) & COVERAGE_CODES
+        if codes:
+            leaks[cid] = codes
+    assert leaks == {}
+
+
+# --- missing answers are flagged --------------------------------------------------
+
+def test_missing_ab_finding_and_test_design_are_warned(dataset_root, requests_):
+    row = {**_agent_row(dataset_root, "case_01"), "comparisons_json": "[]"}
+    v = evaluate_row(dataset_root, requests_["case_01"], row)
+    assert {"MISSING_AB_FINDING", "MISSING_TEST_DESIGN"} <= _codes(v)
+    assert v.verdict == "WARN"
+
+
+def test_incomplete_test_design_is_warned(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_01")
+    comps = [dict(c, decision_rule="") if c["status"] == "proposed" else c for c in json.loads(row["comparisons_json"])]
+    v = evaluate_row(dataset_root, requests_["case_01"], {**row, "comparisons_json": json.dumps(comps)})
+    assert "INCOMPLETE_TEST_DESIGN" in _codes(v)
+
+
+def test_missing_test_cost_is_warned(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_636")
+    comps = [{k: v for k, v in c.items() if k not in ("estimated_cost_usd", "available_for_test_usd", "fits_budget")}
+             for c in json.loads(row["comparisons_json"])]
+    assert "MISSING_TEST_COST" in _codes(evaluate_row(dataset_root, requests_["case_636"],
+                                                      {**row, "comparisons_json": json.dumps(comps)}))
+
+
+def test_missing_timestamp_is_warned(dataset_root, requests_):
+    row = {**_agent_row(dataset_root, "case_34"), "creative_recommendations_json": "[]"}
+    assert "MISSING_TIMESTAMP" in _codes(evaluate_row(dataset_root, requests_["case_34"], row))
+
+
+def test_missing_calculation_is_warned(dataset_root, requests_):
+    row = {**_agent_row(dataset_root, "case_05"), "rationale": "Fund the two cheapest placements."}
+    assert "MISSING_CALCULATION" in _codes(evaluate_row(dataset_root, requests_["case_05"], row))
+
+
+# --- hard checks on comparisons -----------------------------------------------------
+
+def test_test_budget_arithmetic_must_hold(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_637")
+    comps = [dict(c, fits_budget=True) if c["status"] == "proposed" else c for c in json.loads(row["comparisons_json"])]
+    v = evaluate_row(dataset_root, requests_["case_637"], {**row, "comparisons_json": json.dumps(comps)})
+    assert "TEST_BUDGET_MATH" in _codes(v) and v.verdict == "FAIL"
+
+
+def test_available_for_test_must_be_budget_minus_rollout(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_636")
+    comps = [dict(c, available_for_test_usd=150) if c["status"] == "proposed" else c
+             for c in json.loads(row["comparisons_json"])]
+    assert "TEST_BUDGET_MATH" in _codes(evaluate_row(dataset_root, requests_["case_636"],
+                                                     {**row, "comparisons_json": json.dumps(comps)}))
+
+
+def test_tampered_arm_result_fails(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_01")
+    comps = json.loads(row["comparisons_json"])
+    for c in comps:
+        for arm in c.get("arm_results", []):
+            if arm["arm_id"] == "arm_01":
+                arm["secondary"]["value"] = 8.0
+                arm["secondary"]["meets_limit"] = True
+    v = evaluate_row(dataset_root, requests_["case_01"], {**row, "comparisons_json": json.dumps(comps)})
+    assert "ARM_MISMATCH" in _codes(v) and v.verdict == "FAIL"
+
+
+def test_unknown_or_future_comparison_id_fails(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_01")
+    comps = json.loads(row["comparisons_json"]) + [{"status": "analyzed", "comparison_id": "ab-test_999",
+                                                    "arms": ["arm_01", "arm_02"], "varied": ["x"],
+                                                    "held_fixed": ["y"], "finding": "z"}]
+    assert "UNKNOWN_SOURCE" in _codes(evaluate_row(dataset_root, requests_["case_01"],
+                                                   {**row, "comparisons_json": json.dumps(comps)}))
+
+
+# --- the agent's own rows ---------------------------------------------------------
+
+@pytest.mark.parametrize("case_id", ["case_01", "case_32", "case_636", "case_637"])
+def test_agent_comparisons_have_no_hard_failures(dataset_root, requests_, case_id):
+    v = evaluate_row(dataset_root, requests_[case_id], _agent_row(dataset_root, case_id))
+    assert v.verdict != "FAIL", [f for f in v.findings if f.severity == "FAIL"]
+
+
+def test_report_lists_the_asks_per_case(dataset_root, requests_):
+    v = evaluate_row(dataset_root, requests_["case_636"], _agent_row(dataset_root, "case_636"))
+    md = render_markdown([v])
+    line = next(l for l in md.splitlines() if l.startswith("| case_636 |"))
+    assert "test_design" in line and "test_cost" in line
+    assert re.search(r"\| asks \|", md)
+
+
+def test_describing_a_past_tests_arms_is_not_a_test_design_ask():
+    q = ("The Panchvati, Nashik Amul parlour needs a rollout decision. Both arms use the same storefront image. "
+         "What can go live, and what did the historical test isolate?")
+    assert "test_design" not in detect_asks(q)

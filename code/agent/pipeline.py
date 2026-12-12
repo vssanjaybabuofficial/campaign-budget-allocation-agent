@@ -4,7 +4,9 @@ from __future__ import annotations
 from typing import Iterable
 
 from agent.allocator import AllocationResult, allocate
+from agent.comparisons import analyze_comparisons, propose_test
 from agent.data import Dataset, Request
+from agent.intent import detect_asks
 from agent.metrics import PairMetrics, compute_pair_metrics
 from agent.schema import (
     AllocationOut, CasePlan, DecisionMetricOut, EvidenceRef, PrimaryOut, SecondaryOut,
@@ -31,7 +33,8 @@ def _metric_out(p: PairMetrics) -> DecisionMetricOut:
     )
 
 
-def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult) -> list[EvidenceRef]:
+def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult,
+                   comparisons: list[dict] = ()) -> list[EvidenceRef]:
     req = ev.request
     refs = [EvidenceRef(req.case_id, f"${req.budget_usd:g} budget; {req.secondary_metric} "
                                      f"{req.secondary_operator} {req.secondary_limit_pct:g}%")]
@@ -62,6 +65,19 @@ def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: Allocatio
         if lim:
             add(lim.limit_id, f"{a.ad_id} in {_scope_label(ev, a.scope_id)} capped at "
                               f"{_money(lim.max_spend_usd) if lim.max_spend_usd is not None else f'{lim.remaining_capacity} units'}")
+    for c in comparisons:
+        if c["status"] == "analyzed":
+            add(c["comparison_id"], f"completed comparison of {' vs '.join(c['arms'])}; varied: {'; '.join(c['varied'])}")
+            for arm in c["arm_results"]:
+                for d in arm["delivery_ids"]:
+                    for snap in [ev.primary_for(d), ev.secondary_for(d)]:
+                        if snap is None:
+                            continue
+                        value = getattr(snap, "count", None) if hasattr(snap, "count") else (
+                            f"{snap.numerator} of {snap.denominator}" if snap.numerator is not None else "pending")
+                        add(snap.report_id, f"{arm['arm_id']} of {c['comparison_id']} ({d}): {value}")
+        elif c.get("terms_source_id"):
+            add(c["terms_source_id"], f"signed test terms: {c.get('cost_basis', '')}".strip())
     return refs
 
 
@@ -91,13 +107,18 @@ def plan_case(ds: Dataset, req: Request, *, use_llm: bool = False,
     result = allocate(ev, pairs, excluded_scope_ids)
     eligible = {s.scope_id for s in ev.scopes if s.eligible}
     reported = [p for p in pairs if p.scope_id in eligible]   # gold reports eligible scopes only
+    comparisons = analyze_comparisons(ev)
+    if "test_design" in detect_asks(req.question):
+        proposal = propose_test(ev, pairs, result)
+        if proposal:
+            comparisons.append(proposal)
     return CasePlan(
         case_id=req.case_id,
         allocations=[AllocationOut(a.ad_id, a.scope_id, a.amount_usd) for a in result.allocations],
         unallocated_budget_usd=result.unallocated_usd,
         decision_metrics=[_metric_out(p) for p in reported],
         creative_recommendations=[],
-        comparisons=[],
-        evidence_refs=_evidence_refs(ev, reported, result),
+        comparisons=comparisons,
+        evidence_refs=_evidence_refs(ev, reported, result, comparisons),
         rationale=_template_rationale(ev, pairs, result),
     )

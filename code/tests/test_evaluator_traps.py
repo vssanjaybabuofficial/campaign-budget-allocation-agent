@@ -58,9 +58,12 @@ def row01(dataset_root):
 
 # --- the honest plan passes ------------------------------------------------------
 
-def test_agent_plan_for_case01_passes(dataset_root, req01, row01):
+def test_agent_plan_for_case01_has_no_hard_or_decision_findings(dataset_root, req01, row01):
+    # Coverage WARNs (e.g. the timestamp the question asks for, delivered in T6) are allowed here;
+    # this test guards the money, the metrics and the evidence.
     v = evaluate_row(dataset_root, req01, row01, gold_row=_gold_rows(dataset_root)["case_01"])
-    assert v.verdict == "PASS", v.findings
+    assert v.verdict != "FAIL", v.findings
+    assert [f for f in v.findings if f.dimension != "coverage"] == []
 
 
 # --- guardrail traps: each must FAIL with the right code --------------------------
@@ -191,14 +194,14 @@ def test_missing_rationale_is_a_warning(dataset_root, req01, row01):
 def test_findings_are_grouped_by_dimension(dataset_root, req01, row01):
     bad = _edit(row01, "evidence_refs_json", lambda e: e + [{"source_id": "secondary-report_05", "detail": "x"}])
     v = evaluate_row(dataset_root, req01, bad)
-    assert {f.dimension for f in v.findings} <= {"evidence", "reasoning", "decision", "contract"}
+    assert {f.dimension for f in v.findings} <= {"evidence", "reasoning", "decision", "contract", "coverage"}
     assert next(f for f in v.findings if f.code == "SOURCE_AFTER_CUTOFF").dimension == "evidence"
 
 
 def test_markdown_has_one_verdict_line_per_case(dataset_root, req01, row01):
     v = evaluate_row(dataset_root, req01, row01)
     md = render_markdown([v])
-    assert re.search(r"^\| case_01 \| PASS \|", md, re.M)
+    assert re.search(r"^\| case_01 \| (PASS|WARN) \|", md, re.M)
 
 
 # --- independence + CLI -------------------------------------------------------------

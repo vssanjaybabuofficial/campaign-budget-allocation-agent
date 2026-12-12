@@ -1,0 +1,388 @@
+"""A/B comparisons: analyze completed tests, propose new ones, check cost and timing.
+
+Analyzed tests
+- Every comparison visible at the cutoff is analyzed (matches the worked samples).
+- `varied` is verified against the ad catalog and the scopes ("use the ad catalog
+  ... to verify the treatment"), not taken from the prose alone. A stated second
+  change ("also reports a CTA difference", "both X and Y") is a confound.
+- A single element gets credit only when exactly one thing differs.
+
+Proposed tests
+- Built when the question asks for one. Cost = both arms + one-time fees, compared
+  with the budget left after the rollout. Timing = start (day zero) + full delivery
+  days + review days, compared with the date the result is needed by.
+"""
+from __future__ import annotations
+
+import math
+import re
+import unicodedata
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import PurePosixPath
+from typing import Any
+
+from agent.allocator import AllocationResult
+from agent.data import Ad, Scope
+from agent.metrics import Metric, PairMetrics, SecondaryMetric, metrics_for_deliveries
+from agent.tools import CaseEvidence
+
+MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
+                                      "september", "october", "november", "december"], start=1)}
+WORDS = {w: i for i, w in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+                                     "nine", "ten", "eleven", "twelve"])}
+OP_WORDS = {"<=": "at or below", "<": "below", ">=": "at or above", ">": "above", "==": "at"}
+
+# --- formatting ------------------------------------------------------------------
+
+def _num(x: float | None) -> float | int | None:
+    if x is None:
+        return None
+    return int(x) if float(x).is_integer() else round(float(x), 2)
+
+
+def _money(x: float) -> str:
+    return f"${_num(x)}"
+
+
+def _pct(x: float) -> str:
+    return f"{_num(x)}%"
+
+
+def _primary_text(m: Metric, outcome_phrase: str) -> str:
+    if m.value is None:
+        return f"{m.name.replace('_', ' ')} {m.status}"
+    if m.name == "cost_per_outcome":
+        return f"{_money(m.value)} per {outcome_phrase}"
+    if m.name == "net_value":
+        return f"{_money(m.value)} net value"
+    return f"{_num(m.value)} {outcome_phrase}s"
+
+
+def _secondary_text(s: SecondaryMetric) -> str:
+    name = s.name.replace("_", " ")
+    if s.value is None:
+        return f"{name} {s.status}"
+    verdict = "meets" if s.meets_limit else "misses"
+    return f"{name} {_pct(s.value)} ({s.numerator}/{s.denominator}) {verdict} the {s.operator} {_pct(s.limit)} limit"
+
+
+def _metric_dict(m: Metric) -> dict[str, Any]:
+    return {"name": m.name, "value": m.value, "unit": m.unit, "status": m.status}
+
+
+def _secondary_dict(s: SecondaryMetric) -> dict[str, Any]:
+    return {**_metric_dict(s), "operator": s.operator, "limit": _num(s.limit), "meets_limit": s.meets_limit,
+            "numerator": s.numerator, "denominator": s.denominator}
+
+
+# --- analyzed comparisons ---------------------------------------------------------
+
+def _script(text: str) -> str | None:
+    counts: dict[str, int] = defaultdict(int)
+    for ch in text or "":
+        if ch.isalpha():
+            counts[unicodedata.name(ch, "UNKNOWN").split(" ")[0]] += 1
+    return max(counts, key=counts.get).title() if counts else None
+
+
+def _media_kind(path: str) -> str:
+    suffix = PurePosixPath(path).suffix.lower()
+    return "video" if suffix in {".mp4", ".mov", ".webm"} else "image" if suffix in {".jpg", ".jpeg", ".png", ".webp"} else "none"
+
+
+def _first_sentence(text: str | None) -> str:
+    return re.split(r"(?<=[.!?])\s+", (text or "").strip())[0]
+
+
+def catalog_diff(a: Ad, b: Ad, sa: Scope | None, sb: Scope | None) -> list[str]:
+    """What actually differs between two arms' ads and audiences."""
+    diffs = []
+    if (a.media_path or "") != (b.media_path or ""):
+        ka, kb = _media_kind(a.media_path), _media_kind(b.media_path)
+        if {ka, kb} == {"video", "none"}:
+            diffs.append("video attached versus text only")
+        elif ka == kb:
+            diffs.append(f"{ka} asset ({PurePosixPath(a.media_path).name} vs {PurePosixPath(b.media_path).name})")
+        else:
+            diffs.append(f"media format ({ka} vs {kb})")
+    if (a.cta or None) != (b.cta or None):
+        diffs.append(f"CTA label (“{a.cta or 'no label'}” vs “{b.cta or 'no label'}”)")
+    if (a.ad_copy or "") != (b.ad_copy or ""):
+        la, lb = _script(a.ad_copy), _script(b.ad_copy)
+        if la and lb and la != lb:
+            diffs.append(f"ad copy language ({la} script vs {lb} script)")
+        elif _first_sentence(a.ad_copy) != _first_sentence(b.ad_copy):
+            diffs.append("first sentence of the ad copy")
+        else:
+            diffs.append("ad copy wording")
+    if sa and sb:
+        for f in ["region", "audience", "platform", "channel", "device", "os", "language", "age_band"]:
+            va, vb = getattr(sa, f), getattr(sb, f)
+            if va != vb:
+                diffs.append(f"{f.replace('_', ' ')} ({va} vs {vb})")
+    return diffs
+
+
+_CHANGE = re.compile(r"chang|differ|different|swap|replac", re.I)
+_IGNORE = re.compile(r"Arm B contains the change|to verify the treatment|retains the original", re.I)
+_CONFOUND = re.compile(r"\balso\b|\bboth\b[^.]*\band\b", re.I)
+_GENERIC = re.compile(r"planned comparison changed the presentation", re.I)
+
+
+def _stated_changes(texts: list[str]) -> list[str]:
+    seen, out = set(), []
+    for t in texts:
+        for s in re.split(r"(?<=[.”])\s+", t):
+            s = s.strip()
+            if s and _CHANGE.search(s) and not _IGNORE.search(s) and s not in seen:
+                seen.add(s)
+                out.append(s)
+    return out
+
+
+def parse_held_fixed(text: str) -> list[str]:
+    items: list[str] = []
+    for s in re.split(r"(?<=\.)\s+", text):
+        if re.search(r"\b(control|treatment) ran\b", s, re.I) or not s.strip():
+            continue
+        s = re.sub(r"^(Both arms shared|Design controls and observed settings:|Same)\s*", "", s.strip(), flags=re.I)
+        s = re.sub(r"\s*held fixed\.?$", "", s, flags=re.I).rstrip(".")
+        for part in re.split(r",\s*|\s+and\s+", s):
+            part = re.sub(r"^(and|same)\s+", "", part.strip(), flags=re.I).strip()
+            if part:
+                items.append(part)
+    return items
+
+
+def analyze_comparisons(ev: CaseEvidence) -> list[dict[str, Any]]:
+    req = ev.request
+    outcome_phrase = req.success_event.replace("_", " ")
+    by_comp: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    for arm in ev.ab_arms:
+        by_comp[arm.comparison_id][arm.arm_id].append(arm)
+
+    out = []
+    for comp_id in sorted(by_comp):
+        arms = by_comp[comp_id]
+        if any(r.delivery_id not in ev.deliveries for rows in arms.values() for r in rows):
+            continue   # an arm's delivery is not visible at the cutoff: not a completed comparison yet
+        arm_ids = sorted(arms)
+        results, first_ad, first_scope = [], {}, {}
+        for arm_id in arm_ids:
+            d_ids = sorted(r.delivery_id for r in arms[arm_id])
+            spend, outcomes, primary, secondary = metrics_for_deliveries(ev, d_ids)
+            ad_ids = sorted({ev.deliveries[d].ad_id for d in d_ids})
+            first_ad[arm_id] = ev.ads[ad_ids[0]]
+            first_scope[arm_id] = ev.scope(ev.deliveries[d_ids[0]].scope_id)
+            results.append({"arm_id": arm_id, "ad_variant_id": ad_ids[0] if len(ad_ids) == 1 else ad_ids,
+                            "delivery_ids": d_ids, "spend_usd": spend, "qualifying_outcomes": outcomes,
+                            "primary": _metric_dict(primary), "secondary": _secondary_dict(secondary),
+                            "_p": primary, "_s": secondary})
+
+        rows = [r for rows in arms.values() for r in rows]
+        stated = _stated_changes([r.changed_element for r in rows])
+        confound = any(_CONFOUND.search(s) for s in stated)
+        a, b = arm_ids[0], arm_ids[-1]
+        varied = catalog_diff(first_ad[a], first_ad[b], first_scope[a], first_scope[b])
+        if confound and any(_GENERIC.search(s) for s in stated):
+            varied.insert(0, "presentation (the planned change; verify in the delivery playback window)")
+        for s in stated:   # a compound change the catalog cannot split ("both X and Y")
+            if re.search(r"\bboth\b[^.]*\band\b", s, re.I):
+                varied.append(s.rstrip("."))
+        if not varied:
+            varied = [s.rstrip(".") for s in stated if not _GENERIC.search(s)] or ["not identifiable from the catalog"]
+        isolates = len(varied) == 1 and not confound
+
+        held = parse_held_fixed(rows[0].held_fixed)
+        sa, sb = first_scope[a], first_scope[b]
+        if sa and sb and sa.language and sa.language == sb.language:
+            held.append(f"audience language ({sa.language})")
+
+        lines = []
+        for r in results:
+            lines.append(f"{r['arm_id']} ({r['ad_variant_id']}): {_primary_text(r['_p'], outcome_phrase)} from "
+                         f"{_money(r['spend_usd'])} and {r['qualifying_outcomes'] if r['qualifying_outcomes'] is not None else 'pending'} "
+                         f"qualifying outcomes; {_secondary_text(r['_s'])}.")
+        passing = [r["arm_id"] for r in results if r["_s"].meets_limit is True]
+        verdict = (f" Only {passing[0]} stays within the limit." if len(passing) == 1 else
+                   " Both arms stay within the limit." if len(passing) == len(results) else
+                   " No arm is confirmed within the limit.")
+        credit = (f" The test isolates {varied[0]}, so that element can take credit." if isolates else
+                  f" More than one element differed ({'; '.join(varied)}), so credit goes to only the full ad as tested.")
+        for r in results:
+            r.pop("_p"), r.pop("_s")
+        out.append({
+            "status": "analyzed", "comparison_id": comp_id, "arms": arm_ids, "varied": varied,
+            "held_fixed": held, "isolates_single_element": isolates,
+            "finding": " ".join(lines) + verdict + credit, "arm_results": results,
+        })
+    return out
+
+
+# --- test terms -------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class TestTerms:
+    __test__ = False   # not a pytest test class
+
+    per_arm_usd: float
+    fixed_fee_usd: float = 0.0
+    required_per_arm: int | None = None
+    available_per_arm: int | None = None
+    assign_per_day: int | None = None
+    review_days: int | None = None
+    start_date: date | None = None
+    source_id: str | None = None
+
+
+def _n(token: str) -> int:
+    return int(token) if token.isdigit() else WORDS[token.lower()]
+
+
+def _resolve_date(text: str, as_of: date) -> date | None:
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", text)
+    if m:
+        return date.fromisoformat(m.group(1))
+    m = re.search(r"\b(" + "|".join(MONTHS) + r")\s+(\d{1,2})\b", text, re.I)
+    if not m:
+        return None
+    d = date(as_of.year, MONTHS[m.group(1).lower()], int(m.group(2)))
+    return date(d.year + 1, d.month, d.day) if d < as_of - timedelta(days=31) else d
+
+
+_PER_ARM = re.compile(r"\$(\d+(?:\.\d+)?)(?:\s+of media)?\s*(?:for each|per|-per-)[ -]?arm", re.I)
+_FEE = re.compile(r"one-time \$(\d+(?:\.\d+)?)|\$(\d+(?:\.\d+)?) (?:one-time )?(?:setup|set-up|readout) fee|setup is \$(\d+(?:\.\d+)?) once", re.I)
+
+
+def terms_from_question(question: str) -> TestTerms | None:
+    m = _PER_ARM.search(question)
+    if not m:
+        return None
+    fee = _FEE.search(question)
+    fee_usd = float(next(g for g in fee.groups() if g)) if fee else 0.0
+    return TestTerms(per_arm_usd=float(m.group(1)), fixed_fee_usd=fee_usd)
+
+
+def terms_from_limit_reason(reason: str, as_of: date, source_id: str | None = None) -> TestTerms | None:
+    """Parse a signed test clearance. Provisional or block quotes are not test terms."""
+    if re.search(r"provisional|too late to use|not a per-arm|indivisible", reason, re.I):
+        return None
+    m = re.search(r"\$(\d+(?:\.\d+)?)\s+(?:for each|per)\s+arm", reason, re.I)
+    if not m:
+        return None
+    fee = _FEE.search(reason)
+    fee_usd = 0.0 if re.search(r"no setup charge|no setup fee", reason, re.I) or not fee else float(next(g for g in fee.groups() if g))
+    num = r"(\d+|" + "|".join(WORDS) + r")"
+    req_m = re.search(rf"(?:must book|takes|needs)\s+{num}\b", reason, re.I)
+    avail_m = re.search(rf"{num}\s+(?:available|approved unique users) per arm", reason, re.I)
+    day_m = re.search(rf"{num}\s+assigned per arm per day|assign\s+{num}\s+per arm each day|delivers\s+{num}\s+per arm per day", reason, re.I)
+    review_m = re.search(rf"allow\s+{num}\s+(?:more\s+)?days? after delivery", reason, re.I)
+    start_m = re.search(r"(?:test slot is|begins|start)\s+((?:" + "|".join(MONTHS) + r")\s+\d{1,2}|\d{4}-\d{2}-\d{2})", reason, re.I)
+    pick = lambda mm: _n(next(g for g in mm.groups() if g)) if mm else None
+    return TestTerms(
+        per_arm_usd=float(m.group(1)), fixed_fee_usd=fee_usd,
+        required_per_arm=pick(req_m), available_per_arm=pick(avail_m), assign_per_day=pick(day_m),
+        review_days=pick(review_m), start_date=_resolve_date(start_m.group(1), as_of) if start_m else None,
+        source_id=source_id,
+    )
+
+
+def feasibility(terms: TestTerms, budget_usd: float, rollout_usd: float,
+                result_needed_by: date | None = None) -> dict[str, Any]:
+    est = 2 * terms.per_arm_usd + terms.fixed_fee_usd
+    avail = round(budget_usd - rollout_usd, 2)
+    out: dict[str, Any] = {"estimated_cost_usd": _num(est), "available_for_test_usd": _num(avail),
+                           "fits_budget": est <= avail + 1e-9,
+                           "cost_basis": f"2 arms × {_money(terms.per_arm_usd)}"
+                                         + (f" + {_money(terms.fixed_fee_usd)} one-time fee" if terms.fixed_fee_usd else "")}
+    delivery_days = None
+    if terms.required_per_arm and terms.assign_per_day:
+        delivery_days = math.ceil(terms.required_per_arm / terms.assign_per_day)
+        out["delivery_days"] = delivery_days
+    if terms.required_per_arm is not None:
+        out["required_per_arm"] = terms.required_per_arm
+    if terms.required_per_arm is not None and terms.available_per_arm is not None:
+        out["available_per_arm"] = terms.available_per_arm
+        out["sample_feasible"] = terms.required_per_arm <= terms.available_per_arm
+    result_date = None
+    if terms.start_date and delivery_days is not None:
+        result_date = terms.start_date + timedelta(days=delivery_days + (terms.review_days or 0))
+        out["start_date"] = terms.start_date.isoformat()
+        out["review_days"] = terms.review_days or 0
+        out["result_date"] = result_date.isoformat()
+    if result_needed_by and result_date:
+        out["result_needed_by"] = result_needed_by.isoformat()
+        out["fits_deadline"] = result_date <= result_needed_by
+    return out
+
+
+# --- proposed tests ---------------------------------------------------------------
+
+_ELEMENTS = [
+    (r"opening|first shot|opener|first scene", "opening scene"),
+    (r"\bcta\b|button", "CTA label"),
+    (r"framing|cup|still|image|photo|crop|artwork|render", "image composition"),
+    (r"sentence|line|copy|wording|message|caption|headline|instruction|cue|example", "copy line"),
+]
+
+
+def _element(question: str) -> str:
+    for pat, label in _ELEMENTS:
+        if re.search(pat, question, re.I):
+            return label
+    return "creative element named in the request"
+
+
+def _result_needed_by(question: str, as_of: date) -> date | None:
+    m = re.search(r"\b(?:by|before|on or before)\s+((?:" + "|".join(MONTHS) + r")\s+\d{1,2}|\d{4}-\d{2}-\d{2})",
+                  question, re.I)
+    return _resolve_date(m.group(1), as_of) if m else None
+
+
+def _case_test_terms(ev: CaseEvidence) -> TestTerms | None:
+    for lim in sorted([*ev.active_limits, *ev.upcoming_limits], key=lambda l: l.limit_id):
+        t = terms_from_limit_reason(lim.reason, ev.request.as_of, lim.limit_id)
+        if t:
+            return t
+    return None
+
+
+def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult) -> dict[str, Any] | None:
+    req = ev.request
+    element = _element(req.question)
+    funded = [a.ad_id for a in result.allocations]
+    candidates = funded or [p.ad_id for p in pairs]
+    if not candidates:
+        return None
+    base = candidates[0]
+    if element == "opening scene":
+        base = next((ad for ad in candidates if _media_kind(ev.ads[ad].media_path) == "video"), base)
+    scope_id = next((a.scope_id for a in result.allocations if a.ad_id == base),
+                    next((p.scope_id for p in pairs if p.ad_id == base), None))
+    scope = ev.scope(scope_id) if scope_id else None
+    audience = f"{scope.region or scope.country} audience" if scope else "eligible audience"
+    held = [audience, "placement", "offer", "CTA label", "spend per arm", "delivery dates", "copy", "media asset"]
+    clash = {"CTA label": {"CTA label"}, "copy line": {"copy"}, "image composition": {"media asset"},
+             "opening scene": {"media asset"}}.get(element, set())
+    held = [h for h in held if h not in clash]
+    outcome = req.success_event.replace("_", " ")
+    primary_goal = {"cost_per_outcome": f"lowers cost per {outcome}",
+                    "net_value": "raises net value after returns",
+                    "max_confirmed_outcomes": f"adds confirmed {outcome}s"}[req.objective]
+    rule = (f"Switch to the revised {element} only if it {primary_goal} versus the current version and "
+            f"{req.secondary_metric.replace('_', ' ')} stays {OP_WORDS.get(req.secondary_operator, req.secondary_operator)} "
+            f"{_pct(req.secondary_limit_pct)} once both arms settle; otherwise keep the current {base}.")
+    proposal: dict[str, Any] = {
+        "status": "proposed", "comparison_id": None,
+        "arms": [f"current {base} {element}", f"{base} with a revised {element}"],
+        "varied": [element], "held_fixed": held, "decision_rule": rule, "base_ad_variant_id": base,
+    }
+    terms = terms_from_question(req.question) or _case_test_terms(ev)
+    if terms:
+        rollout = sum(a.amount_usd for a in result.allocations)
+        proposal.update(feasibility(terms, req.budget_usd, rollout, _result_needed_by(req.question, req.as_of)))
+        if terms.source_id:
+            proposal["terms_source_id"] = terms.source_id
+    return proposal

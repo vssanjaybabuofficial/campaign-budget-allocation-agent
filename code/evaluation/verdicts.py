@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
+from evaluation.coverage import check_coverage
 from evaluation.recompute import Truth
 
 Severity = Literal["FAIL", "WARN"]
@@ -35,6 +36,7 @@ class CaseVerdict:
     case_id: str
     verdict: str = "PASS"
     findings: list[Finding] = field(default_factory=list)
+    asks: list[str] = field(default_factory=list)
 
     def add(self, dimension: str, severity: Severity, code: str, detail: str) -> None:
         self.findings.append(Finding(dimension, severity, code, detail))
@@ -159,6 +161,45 @@ def _check_reasoning(v: CaseVerdict, truth: Truth, metrics: list[dict], allocati
             v.add("reasoning", "WARN", "FUNDED_WITHOUT_METRIC", f"{key} is funded but its metrics are not reported")
 
 
+def _check_comparisons(v: CaseVerdict, truth: Truth, cells: dict[str, list]) -> None:
+    visible = truth.visible_comparisons()
+    total = sum(a["allocation_usd"] for a in cells["allocations_json"])
+    for c in cells["comparisons_json"]:
+        status = c.get("status")
+        if status == "analyzed":
+            cid = c.get("comparison_id")
+            if cid not in visible:
+                continue   # existence / cutoff is reported by the evidence check
+            if sorted(c.get("arms") or []) != sorted(visible[cid]):
+                v.add("reasoning", "FAIL", "ARM_MISMATCH", f"{cid}: arms {c.get('arms')} != {sorted(visible[cid])}")
+            for arm in c.get("arm_results", []):
+                ids = visible[cid].get(arm.get("arm_id"))
+                t = truth.pool(ids) if ids else None
+                if t is None:
+                    v.add("reasoning", "FAIL", "ARM_MISMATCH", f"{cid}/{arm.get('arm_id')}: unknown arm")
+                    continue
+                pri, sec = arm.get("primary", {}), arm.get("secondary", {})
+                ok = (_close(pri.get("value"), t.primary_value) and _close(sec.get("value"), t.secondary_value)
+                      and sec.get("meets_limit") is t.meets_limit
+                      and (arm.get("qualifying_outcomes") is None or arm["qualifying_outcomes"] == t.outcomes)
+                      and (arm.get("spend_usd") is None or _close(arm["spend_usd"], t.spend_usd)))
+                if not ok:
+                    v.add("reasoning", "FAIL", "ARM_MISMATCH",
+                          f"{cid}/{arm.get('arm_id')}: reported {pri.get('value')}/{sec.get('value')} "
+                          f"(meets={sec.get('meets_limit')}), recomputed {t.primary_value}/{t.secondary_value} "
+                          f"(meets={t.meets_limit})")
+        elif status == "proposed" and "estimated_cost_usd" in c:
+            est, avail, fits = c.get("estimated_cost_usd"), c.get("available_for_test_usd"), c.get("fits_budget")
+            expected_avail = truth.req.budget_usd - total
+            if avail is None or not _close(avail, expected_avail):
+                v.add("decision", "FAIL", "TEST_BUDGET_MATH",
+                      f"available_for_test_usd {avail} != budget {truth.req.budget_usd} - rollout {total}")
+            elif est is None or fits is not (float(est) <= float(avail) + 1e-9):
+                v.add("decision", "FAIL", "TEST_BUDGET_MATH", f"fits_budget {fits} but estimated {est} vs available {avail}")
+        elif status not in ("analyzed", "proposed"):
+            v.add("contract", "WARN", "UNKNOWN_COMPARISON_STATUS", f"status {status!r}")
+
+
 def _cited_sources(cells: dict[str, list]) -> set[str]:
     ids = {e.get("source_id") for e in cells["evidence_refs_json"]}
     ids |= {r.get("source_id") for r in cells["creative_recommendations_json"]}
@@ -210,8 +251,14 @@ def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, st
     _check_decision(v, truth, cells["allocations_json"], unallocated)
     _check_reasoning(v, truth, cells["decision_metrics_json"], cells["allocations_json"])
     _check_evidence(v, truth, cells)
-    if not (pred_row.get("rationale") or "").strip():
+    _check_comparisons(v, truth, cells)
+    rationale = (pred_row.get("rationale") or "").strip()
+    if not rationale:
         v.add("reasoning", "WARN", "EMPTY_RATIONALE", "rationale is empty")
+    asks, warns = check_coverage(request_row.get("question", ""), cells, rationale, set(truth.visible_comparisons()))
+    v.asks = sorted(asks)
+    for code, detail in warns:
+        v.add("coverage", "WARN", code, detail)
     if gold_row is not None:
         _check_gold(v, cells, unallocated, gold_row)
     return v.finish()
@@ -247,10 +294,14 @@ def render_markdown(verdicts: Iterable[CaseVerdict], title: str = "Evaluation") 
     if codes:
         lines += ["## Findings by code", "", "| code | count |", "| --- | --- |",
                   *[f"| {c} | {n} |" for c, n in codes.most_common()], ""]
-    lines += ["## Verdicts", "", "| case_id | verdict | contract | evidence | reasoning | decision | notes |",
-              "| --- | --- | --- | --- | --- | --- | --- |"]
+    lines += ["## Verdicts", "",
+              "`asks` lists what the question asks for beyond the allocation: ab_finding, test_design, test_cost, "
+              "test_timing, timestamp, calculation. The coverage column warns when the row does not answer one.", "",
+              "| case_id | verdict | asks | contract | evidence | reasoning | decision | coverage | notes |",
+              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for v in verdicts:
         notes = "; ".join(_esc(f"{f.code}: {f.detail}") for f in v.findings) or "-"
-        lines.append(f"| {v.case_id} | {v.verdict} | {_cell(v, 'contract')} | {_cell(v, 'evidence')} | "
-                     f"{_cell(v, 'reasoning')} | {_cell(v, 'decision')} | {notes} |")
+        lines.append(f"| {v.case_id} | {v.verdict} | {', '.join(v.asks) or '-'} | {_cell(v, 'contract')} | "
+                     f"{_cell(v, 'evidence')} | {_cell(v, 'reasoning')} | {_cell(v, 'decision')} | "
+                     f"{_cell(v, 'coverage')} | {notes} |")
     return "\n".join(lines) + "\n"

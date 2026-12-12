@@ -48,7 +48,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 
 ## Phase 2: Complete one client (Starbucks cases 01, 04, 34)
 
-### - [ ] T4: Comparisons: analyzed A/B + proposed test with feasibility
+### - [x] T4: Comparisons: analyzed A/B + proposed test with feasibility
 **Description:** Load the `ab_tests` reported by the cutoff, combine results per arm, and give credit to an element only when the test isolates it. Build the proposed-test object (arms, varied, held_fixed, decision_rule) and, when given, the cost, `available_for_test_usd`, `fits_budget` and `fits_deadline`. Add the evidence_refs collector.
 **Acceptance criteria:**
 - [ ] For case_01, `ab-test_01` is analyzed with both arms' CPO and uninstall rate, matching gold.
@@ -66,6 +66,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 - [ ] If the LLM is down or returns invalid JSON, the regex intent is used and the run still completes.
 - [ ] Trap: injecting an intent that tries to add an excluded or ineligible scope → the verifier still blocks it.
 **Verification:** `pytest code/tests/test_intent.py`; run case_04 with and without `--no-llm`.
+- [ ] (from T4) The LLM names the element to test from the question (e.g. "earlier prompt", "dresser model check"). Today the regex falls back to "creative element named in the request" (case_50, case_138).
 **Dependencies:** T2
 **Files:** `code/agent/llm.py`, `code/agent/intent.py`, `code/tests/test_intent.py`
 **Scope:** M
@@ -117,6 +118,8 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 **Acceptance criteria:**
 - [ ] Each listed sample matches gold on allocations and unallocated.
 - [ ] A tag file (`code/tests/traps.yaml`) maps each sample to its trap types, and each trap type has at least one mutated-fixture test.
+- [ ] (from T4) Indivisible block bookings: 20 `ad_limits` reasons say "Signed indivisible booking … full block price … No partial placement". Book whole blocks or nothing, and use the projected-count rule stated in the question ("divide its quoted budget by the historical spend … round down").
+- [ ] (from T4) Multi-slot test quotes: mutually exclusive Standard and Accelerated slots, provisional or late quotes, and roster refreshes. Choose the largest feasible slot with a settled result by the date (case_433, the last MISSING_TEST_TIMING in the full preview).
 **Verification:** `pytest code/tests/test_traps.py`; evaluator golden diff on those cases.
 **Dependencies:** T8
 **Files:** `code/agent/allocator.py`, `code/agent/tools.py`, `code/agent/intent.py`, `code/tests/traps.yaml`, `code/tests/test_traps.py`

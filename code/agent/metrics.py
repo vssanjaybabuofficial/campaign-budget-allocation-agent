@@ -111,6 +111,14 @@ def _secondary(ev: CaseEvidence, d_ids: list[str]) -> SecondaryMetric:
     return out(round(num / den * 100, 2), "confirmed", num, den)
 
 
+def metrics_for_deliveries(ev: CaseEvidence, delivery_ids: list[str]) -> tuple[float, int | None, Metric, SecondaryMetric]:
+    """Pooled (spend, qualifying outcomes, primary, secondary) for any set of deliveries, e.g. an A/B arm."""
+    d_ids = sorted(delivery_ids)
+    spend = round(sum(ev.deliveries[d].spend_usd for d in d_ids), 2)
+    primary, outcomes = _primary(ev, d_ids, spend)
+    return spend, outcomes, primary, _secondary(ev, d_ids)
+
+
 def compute_pair_metrics(ev: CaseEvidence) -> list[PairMetrics]:
     """One entry per (ad, client scope) that has deliveries visible at the cutoff."""
     client_scopes = {s.scope_id for s in ev.scopes}
@@ -121,8 +129,6 @@ def compute_pair_metrics(ev: CaseEvidence) -> list[PairMetrics]:
 
     pairs = []
     for (ad_id, scope_id), d_ids in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
-        d_ids = sorted(d_ids)
-        spend = round(sum(ev.deliveries[d].spend_usd for d in d_ids), 2)
-        primary, outcomes = _primary(ev, d_ids, spend)
-        pairs.append(PairMetrics(ad_id, scope_id, tuple(d_ids), spend, outcomes, primary, _secondary(ev, d_ids)))
+        spend, outcomes, primary, secondary = metrics_for_deliveries(ev, d_ids)
+        pairs.append(PairMetrics(ad_id, scope_id, tuple(sorted(d_ids)), spend, outcomes, primary, secondary))
     return pairs

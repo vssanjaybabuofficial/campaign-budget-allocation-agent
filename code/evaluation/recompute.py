@@ -74,70 +74,101 @@ class Truth:
         return self.con.execute(sql, params).fetchall()
 
     # -- metrics ---------------------------------------------------------------
+    def _snapshots(self) -> tuple[dict, dict]:
+        if not hasattr(self, "_snap_cache"):
+            a = self.req.as_of
+            outcomes = self._q(
+                "SELECT delivery_id, event, count FROM (SELECT *, ROW_NUMBER() OVER "
+                "(PARTITION BY delivery_id, event ORDER BY reported_on DESC, report_id DESC) AS rn "
+                "FROM outcome_reports.outcome_reports WHERE reported_on <= ?) WHERE rn = 1", a)
+            secondary = self._q(
+                "SELECT delivery_id, numerator, denominator FROM (SELECT *, ROW_NUMBER() OVER "
+                "(PARTITION BY delivery_id, metric ORDER BY reported_on DESC, report_id DESC) AS rn "
+                "FROM secondary_reports.secondary_reports WHERE reported_on <= ? AND metric = ?) WHERE rn = 1",
+                a, self.req.secondary_metric)
+            out_by = defaultdict(dict)
+            for r in outcomes:
+                out_by[r["delivery_id"]][r["event"]] = r["count"]
+            sec_by = {r["delivery_id"]: (r["numerator"], r["denominator"]) for r in secondary}
+            self._snap_cache = (out_by, sec_by)
+        return self._snap_cache
+
+    def pool(self, delivery_ids: list[str], key: tuple[str, str] = ("", "")) -> PairTruth | None:
+        """Pooled truth for any set of deliveries visible at the cutoff (an (ad, scope) pair or an A/B arm)."""
+        marks = ",".join("?" * len(delivery_ids)) or "NULL"
+        ds = self._q(f"SELECT delivery_id, spend_usd FROM delivery_report.delivery_report "
+                     f"WHERE delivery_id IN ({marks}) AND delivery_date <= ?", *delivery_ids, self.req.as_of)
+        if len(ds) != len(set(delivery_ids)):
+            return None
+        return self._pool(key, ds)
+
     def pairs(self) -> dict[tuple[str, str], PairTruth]:
         if self._pairs is not None:
             return self._pairs
-        a = self.req.as_of
         scope_ids = list(self.scopes)
         marks = ",".join("?" * len(scope_ids)) or "NULL"
         deliveries = self._q(
             f"SELECT delivery_id, scope_id, ad_id, spend_usd FROM delivery_report.delivery_report "
-            f"WHERE scope_id IN ({marks}) AND delivery_date <= ?", *scope_ids, a)
-        outcomes = self._q(
-            "SELECT delivery_id, event, count FROM (SELECT *, ROW_NUMBER() OVER "
-            "(PARTITION BY delivery_id, event ORDER BY reported_on DESC, report_id DESC) AS rn "
-            "FROM outcome_reports.outcome_reports WHERE reported_on <= ?) WHERE rn = 1", a)
-        secondary = self._q(
-            "SELECT delivery_id, numerator, denominator FROM (SELECT *, ROW_NUMBER() OVER "
-            "(PARTITION BY delivery_id, metric ORDER BY reported_on DESC, report_id DESC) AS rn "
-            "FROM secondary_reports.secondary_reports WHERE reported_on <= ? AND metric = ?) WHERE rn = 1",
-            a, self.req.secondary_metric)
-
-        out_by = defaultdict(dict)
-        for r in outcomes:
-            out_by[r["delivery_id"]][r["event"]] = r["count"]
-        sec_by = {r["delivery_id"]: (r["numerator"], r["denominator"]) for r in secondary}
-
+            f"WHERE scope_id IN ({marks}) AND delivery_date <= ?", *scope_ids, self.req.as_of)
         groups = defaultdict(list)
         for d in deliveries:
             groups[(d["ad_id"], d["scope_id"])].append(d)
+        self._pairs = {key: self._pool(key, ds) for key, ds in groups.items()}
+        return self._pairs
 
-        result = {}
-        for key, ds in groups.items():
-            ids = [d["delivery_id"] for d in ds]
-            spend = round(sum(d["spend_usd"] for d in ds), 2)
-            counts = [out_by[i].get(self.req.success_event, "missing") for i in ids]
-            if "missing" in counts:
-                outcomes_n, p_val, p_status = None, None, "unavailable"
-            elif None in counts:
-                outcomes_n, p_val, p_status = None, None, "pending"
-            else:
-                outcomes_n = sum(counts)
-                p_val, p_status = self._primary_value(outcomes_n, spend)
+    def visible_comparisons(self) -> dict[str, dict[str, list[str]]]:
+        """comparison_id -> arm_id -> delivery ids, for completed tests touching this case at the cutoff."""
+        scope_ids = list(self.scopes)
+        marks = ",".join("?" * len(scope_ids)) or "NULL"
+        rows = self._q(
+            f"SELECT t.comparison_id, t.arm_id, t.delivery_id, d.delivery_date FROM ab_tests.ab_tests t "
+            f"LEFT JOIN delivery_report.delivery_report d ON d.delivery_id = t.delivery_id "
+            f"WHERE t.reported_on <= ? AND t.comparison_id IN (SELECT t2.comparison_id FROM ab_tests.ab_tests t2 "
+            f"JOIN delivery_report.delivery_report d2 ON d2.delivery_id = t2.delivery_id "
+            f"WHERE d2.scope_id IN ({marks}) AND d2.delivery_date <= ?)",
+            self.req.as_of, *scope_ids, self.req.as_of)
+        comps: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+        late = set()
+        for r in rows:
+            if r["delivery_date"] is None or r["delivery_date"] > self.req.as_of:
+                late.add(r["comparison_id"])
+            comps[r["comparison_id"]][r["arm_id"]].append(r["delivery_id"])
+        return {c: {a: sorted(ids) for a, ids in arms.items()} for c, arms in comps.items() if c not in late}
 
-            secs = [sec_by.get(i) for i in ids]
-            if any(s is None for s in secs):
-                s_val, s_status = None, "unavailable"
-            elif any(s[0] is None for s in secs):
-                s_val, s_status = None, "pending"
-            elif sum(s[1] for s in secs) == 0:
-                s_val, s_status = None, "unavailable"
-            else:
-                s_val = round(100.0 * sum(s[0] for s in secs) / sum(s[1] for s in secs), 2)
-                s_status = "confirmed"
-            meets = None if s_val is None else _CMP[self.req.operator](s_val, self.req.limit_pct)
+    def _pool(self, key: tuple[str, str], ds: list[sqlite3.Row]) -> PairTruth:
+        out_by, sec_by = self._snapshots()
+        ids = [d["delivery_id"] for d in ds]
+        spend = round(sum(d["spend_usd"] for d in ds), 2)
+        counts = [out_by[i].get(self.req.success_event, "missing") for i in ids]
+        if "missing" in counts:
+            outcomes_n, p_val, p_status = None, None, "unavailable"
+        elif None in counts:
+            outcomes_n, p_val, p_status = None, None, "pending"
+        else:
+            outcomes_n = sum(counts)
+            p_val, p_status = self._primary_value(outcomes_n, spend)
 
-            decoys = {}
-            other_events = set().union(*(out_by[i].keys() for i in ids)) - {self.req.success_event}
-            for ev in other_events:
-                vals = [out_by[i].get(ev) for i in ids]
-                if all(isinstance(v, int) for v in vals):
-                    decoys[ev] = sum(vals)
+        secs = [sec_by.get(i) for i in ids]
+        if any(s is None for s in secs):
+            s_val, s_status = None, "unavailable"
+        elif any(s[0] is None for s in secs):
+            s_val, s_status = None, "pending"
+        elif sum(s[1] for s in secs) == 0:
+            s_val, s_status = None, "unavailable"
+        else:
+            s_val = round(100.0 * sum(s[0] for s in secs) / sum(s[1] for s in secs), 2)
+            s_status = "confirmed"
+        meets = None if s_val is None else _CMP[self.req.operator](s_val, self.req.limit_pct)
 
-            result[key] = PairTruth(key[0], key[1], ids, spend, outcomes_n, p_val, p_status,
-                                    s_val, s_status, meets, decoys)
-        self._pairs = result
-        return result
+        decoys = {}
+        other_events = set().union(*(out_by[i].keys() for i in ids)) - {self.req.success_event}
+        for ev in other_events:
+            vals = [out_by[i].get(ev) for i in ids]
+            if all(isinstance(v, int) for v in vals):
+                decoys[ev] = sum(vals)
+
+        return PairTruth(key[0], key[1], ids, spend, outcomes_n, p_val, p_status,
+                         s_val, s_status, meets, decoys)
 
     def _primary_value(self, outcomes: int, spend: float) -> tuple[float | None, str]:
         obj = self.req.objective
