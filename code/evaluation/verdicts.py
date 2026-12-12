@@ -343,7 +343,9 @@ def _check_consistency(v: CaseVerdict, truth: Truth, pred_row: dict[str, str]) -
         low = clause.lower()
         ads_at = [(m.start(), m.group(0).lower()) for m in re.finditer(r"\bad_\d+\b", clause, re.I)]
         targets = set()
-        for neg in re.finditer(r"not funded|\bmiss|\bfail|excluded|nothing goes|no budget|\bpending", low):
+        if re.search(r"\b(?:if|would|could|unless)\b", low):
+            continue                       # a 'what would change the plan' clause is not a claim about today
+        for neg in re.finditer(r"not funded|\bmiss(?:es|ed)?\b|\bfails?\b|\bfailed\b|excluded|nothing goes|no budget|\bpending\b", low):
             prior = [ad for at, ad in ads_at if at < neg.start()]
             later = [ad for at, ad in ads_at if at > neg.start()]
             if prior or later:

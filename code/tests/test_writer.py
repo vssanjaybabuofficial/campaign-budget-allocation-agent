@@ -276,3 +276,26 @@ def test_template_and_gold_rationales_are_consistent(dataset_root):
         row = to_row(plan_case(ds, req))
         assert consistency_problems(row["rationale"], row, regions) == [], (req.case_id, "template")
         assert consistency_problems(gold[req.case_id]["rationale"], gold[req.case_id], regions) == [], (req.case_id, "gold")
+
+
+@pytest.mark.parametrize("case_id,rationale", [
+    ("case_636", "Book the current ad_139 for the Northeast rollout, as its cost per outcome of $4.21 meets the "
+                 "workflow verification failure rate limit."),
+    ("case_637", "This protects the verification limit because ad_139's workflow verification failure rate is 5.0 "
+                 "percent, which is at or below the 6% limit."),
+])
+def test_evaluator_does_not_read_a_failure_rate_name_as_a_failure(dataset_root, case_id, rationale):
+    with open(dataset_root / "sample_marketing_requests.csv", newline="", encoding="utf-8") as fh:
+        req_row = next(r for r in csv.DictReader(fh) if r["case_id"] == case_id)
+    row = to_row(plan_case(Dataset(dataset_root), _req(dataset_root, case_id)))
+    v = evaluate_row(dataset_root, req_row, {**row, "rationale": rationale})
+    assert "RATIONALE_CONTRADICTS_PLAN" not in {f.code for f in v.findings}
+
+
+def test_evaluator_ignores_conditional_what_would_change_clauses(dataset_root):
+    with open(dataset_root / "sample_marketing_requests.csv", newline="", encoding="utf-8") as fh:
+        req_row = next(r for r in csv.DictReader(fh) if r["case_id"] == "case_06")
+    row = to_row(plan_case(Dataset(dataset_root), _req(dataset_root, "case_06")))
+    text = "If the guide delivery failure rate for ad_27 in United States exceeds 7%, the plan would change."
+    v = evaluate_row(dataset_root, req_row, {**row, "rationale": text})
+    assert "RATIONALE_CONTRADICTS_PLAN" not in {f.code for f in v.findings}
