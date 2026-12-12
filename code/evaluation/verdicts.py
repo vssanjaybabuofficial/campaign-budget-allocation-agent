@@ -319,6 +319,40 @@ def _check_grounding(v: CaseVerdict, request_row: dict[str, str], pred_row: dict
         v.add("reasoning", "WARN", "UNGROUNDED_NUMBER", f"rationale numbers not found in the row or request: {bad}")
 
 
+def _check_consistency(v: CaseVerdict, truth: Truth, pred_row: dict[str, str]) -> None:
+    """Independent: ad ids in the prose must be in the row; funded ads must not be called failing or unfunded."""
+    text = pred_row.get("rationale") or ""
+    row_text = " ".join(val for k, val in pred_row.items() if k != "rationale").lower()
+    ids = {m.lower() for m in re.findall(r"\bad_\d+\b", text, re.I)}
+    for ad in sorted(i for i in ids if i not in row_text):
+        v.add("reasoning", "WARN", "RATIONALE_CONTRADICTS_PLAN", f"the rationale names {ad}, which the plan never mentions")
+    try:
+        allocations = json.loads(pred_row["allocations_json"])
+        metrics = json.loads(pred_row["decision_metrics_json"])
+    except (KeyError, json.JSONDecodeError):
+        return
+    funded = {(a["ad_variant_id"], a["scope"]["scope_id"]) for a in allocations}
+    funded_ads = {ad for ad, _ in funded}
+    region = {sid: (row.get("region") or row.get("country") or "").lower() for sid, row in truth.scopes.items()}
+    elsewhere = {}
+    for m in metrics:
+        key = (m["ad_variant_id"], m["scope"]["scope_id"])
+        if key not in funded:
+            elsewhere.setdefault(key[0], set()).add(region.get(key[1], ""))
+    for clause in re.split(r"(?<=[.;!?])\s+|\s+but\s+", text):
+        low = clause.lower()
+        ads_at = [(m.start(), m.group(0).lower()) for m in re.finditer(r"\bad_\d+\b", clause, re.I)]
+        targets = set()
+        for neg in re.finditer(r"not funded|\bmiss|\bfail|excluded|nothing goes|no budget|\bpending", low):
+            prior = [ad for at, ad in ads_at if at < neg.start()]
+            later = [ad for at, ad in ads_at if at > neg.start()]
+            if prior or later:
+                targets.add(prior[-1] if prior else later[0])
+        for ad in targets:
+            if ad in funded_ads and not any(r and r in low for r in elsewhere.get(ad, ())):
+                v.add("reasoning", "WARN", "RATIONALE_CONTRADICTS_PLAN", f"{ad} is funded but described as not: {clause.strip()!r}")
+
+
 def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, str] | None,
                  gold_row: dict[str, str] | None = None) -> CaseVerdict:
     v = CaseVerdict(request_row["case_id"])
@@ -343,6 +377,7 @@ def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, st
     _check_creative(v, truth, cells)
     rationale = (pred_row.get("rationale") or "").strip()
     _check_grounding(v, request_row, pred_row)
+    _check_consistency(v, truth, pred_row)
     if not rationale:
         v.add("reasoning", "WARN", "EMPTY_RATIONALE", "rationale is empty")
     asks, warns = check_coverage(request_row.get("question", ""), cells, rationale, set(truth.visible_comparisons()))

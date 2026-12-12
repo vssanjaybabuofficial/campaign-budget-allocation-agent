@@ -117,6 +117,7 @@ def fact_sheet(row: dict[str, str], req: Request, notes: list[str],
 
 def write_rationale(client: LLMClient | None, row: dict[str, str], req: Request, template: str,
                     notes: list[str], labels: dict[str, str] | None = None) -> tuple[str, dict[str, Any]]:
+    """LLM prose that must be grounded, plainly worded and consistent with the plan; else the template."""
     meta: dict[str, Any] = {"source": "template", "attempts": 0, "rejected": []}
     if client is None:
         return template, meta
@@ -133,7 +134,7 @@ def write_rationale(client: LLMClient | None, row: dict[str, str], req: Request,
             continue
         text = " ".join(text.split())
         bad = ungrounded_numbers(text, row, req)
-        style = style_problems(text)
+        style = style_problems(text) + consistency_problems(text, row, labels or {})
         if not bad and not style:
             meta["source"] = "llm"
             return text, meta
@@ -184,3 +185,52 @@ def refine_copy_edit(client: LLMClient | None, rec: dict[str, Any], ad_copy: str
     meta.update({"applied": True, "sentence_index": idx})
     return {**rec, "reference": sentences[idx], "proposed_change": f"Replace it with “{repl}”",
             "reason": f"The served {rec['ad_variant_id']} copy reads “{sentences[idx]}”; the test changes only this sentence."}, meta
+
+
+# --- the rationale must agree with the plan --------------------------------------------------
+
+_AD = re.compile(r"\bad_\d+\b", re.I)
+_CLAUSE = re.compile(r"(?<=[.;!?])\s+|\s+but\s+|\s+while\s+|\s+whereas\s+", re.I)
+_NEGATIVE = re.compile(r"\bnot funded\b|\bmiss(?:es|ed)?\b|\bfails?\b|\bexcluded\b|\bclosed\b|\bnothing goes\b"
+                       r"|\bno budget\b|\bpending\b|\brejected\b|\bineligible\b|\bskip\w*", re.I)
+_BOOKING = re.compile(r"\b(?:fund|allocate|book|put|use|keep|commit|reserve)\b", re.I)
+_HEDGE = re.compile(r"\b(?:if|would|could|test\w*|revisit|later|until|not|instead|rather than|over)\b", re.I)
+
+
+def _subject(mentions: list[tuple[int, str]], pos: int) -> str | None:
+    """The ad a negative word is about: the nearest mention before it, else the nearest after it."""
+    before = [ad for at, ad in mentions if at < pos]
+    if before:
+        return before[-1]
+    after = [ad for at, ad in mentions if at > pos]
+    return after[0] if after else None
+
+
+def consistency_problems(text: str, row: dict[str, str], scope_regions: dict[str, str]) -> list[str]:
+    """Claims about ads in the prose that contradict the plan in the same row."""
+    allocations = json.loads(row["allocations_json"])
+    funded: dict[str, set[str]] = {}
+    for a in allocations:
+        funded.setdefault(a["ad_variant_id"], set()).add(a["scope"]["scope_id"])
+    known = {m.lower() for k, v in row.items() if k != "rationale" for m in _AD.findall(v)}
+    unfunded_regions: dict[str, set[str]] = {}
+    for m in json.loads(row["decision_metrics_json"]):
+        ad, sid = m["ad_variant_id"], m["scope"]["scope_id"]
+        if sid not in funded.get(ad, set()) and sid in scope_regions:
+            unfunded_regions.setdefault(ad, set()).add(scope_regions[sid].lower())
+
+    problems = []
+    for ad in sorted({m.lower() for m in _AD.findall(text or "")} - known):
+        problems.append(f"{ad} is not part of this plan")
+    for clause in _CLAUSE.split(text or ""):
+        low = clause.lower()
+        mentions = [(m.start(), m.group(0).lower()) for m in _AD.finditer(clause)]
+        negated = {_subject(mentions, neg.start()) for neg in _NEGATIVE.finditer(clause)} - {None}
+        for ad in negated:
+            if ad in funded and not any(r in low for r in unfunded_regions.get(ad, ())):
+                problems.append(f"{ad} is funded, but the text says it is not ({clause.strip()!r})")
+        for ad in {a for _, a in mentions}:
+            if ad not in funded and ad in known and _BOOKING.search(clause) and not _HEDGE.search(clause) \
+                    and not _NEGATIVE.search(clause):
+                problems.append(f"{ad} is not funded, but the text books it ({clause.strip()!r})")
+    return problems

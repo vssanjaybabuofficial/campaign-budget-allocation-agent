@@ -3,7 +3,7 @@
 A plan that returns any violation must not be written. Codes:
 OVER_BUDGET, UNALLOCATED_MISMATCH, NON_INTEGER_ALLOCATION, NEGATIVE_ALLOCATION,
 SCOPE_NOT_IN_CASE, SCOPE_INELIGIBLE, SCOPE_EXCLUDED, OVER_SCOPE_CAP, OVER_AD_LIMIT, OVER_SHARED_CAP,
-PRIMARY_NOT_CONFIRMED, SECONDARY_NOT_MET, UNKNOWN_SOURCE, METRIC_MISMATCH, UNGROUNDED_NUMBER.
+PRIMARY_NOT_CONFIRMED, SECONDARY_NOT_MET, UNKNOWN_SOURCE, METRIC_MISMATCH, UNGROUNDED_NUMBER, RATIONALE_CONTRADICTS_PLAN.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from agent.allocator import _ad_limit_usd, candidate_reason
 from agent.constraints import shared_caps
 from agent.metrics import compute_pair_metrics
 from agent.schema import CasePlan, to_row
-from agent.writer import ungrounded_numbers
+from agent.writer import consistency_problems, ungrounded_numbers
 from agent.tools import CaseEvidence
 
 EPS = 1e-6
@@ -122,6 +122,11 @@ def verify_plan(ev: CaseEvidence, plan: CasePlan, excluded_scope_ids: Iterable[s
     bad = ungrounded_numbers(plan.rationale, to_row(plan), ev.request)
     if bad:
         out.append(Violation("UNGROUNDED_NUMBER", f"rationale uses {sorted(bad)}, not in the verified plan or request"))
+
+    # -- the prose must agree with the plan it explains --
+    regions = {s.scope_id: s.region or s.country for s in [*ev.scopes, *ev.peer_scopes]}
+    for problem in consistency_problems(plan.rationale, to_row(plan), regions):
+        out.append(Violation("RATIONALE_CONTRADICTS_PLAN", problem))
 
     # -- reported metrics must match a recompute --
     for m in plan.decision_metrics:

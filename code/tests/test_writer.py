@@ -213,3 +213,66 @@ def test_template_rationale_passes_the_style_bar_on_every_sample(dataset_root):
 def test_template_leads_with_the_decision_and_names_the_pending_date(dataset_root):
     rationale = plan_case(Dataset(dataset_root), _req(dataset_root, "case_01")).rationale
     assert rationale.startswith("Fund ") and "Jun 8" in rationale and "Seattle" in rationale
+
+
+# --- T7e: the rationale must agree with the plan --------------------------------------------
+
+from agent.writer import consistency_problems
+
+CONTRADICTION = "Fund ad_14 only in the closed market; ad_13 misses the limit, so nothing goes there."
+
+
+def _row_and_regions(root, case_id="case_01"):
+    req = _req(root, case_id)
+    ds = Dataset(root)
+    regions = {s.scope_id: s.region or s.country for s in ds.scopes_for_case(case_id)}
+    return to_row(plan_case(ds, req)), regions
+
+
+def test_reviewers_contradicting_rationale_is_caught(dataset_root):
+    row, regions = _row_and_regions(dataset_root)
+    problems = " ".join(consistency_problems(CONTRADICTION, row, regions))
+    assert "ad_14" in problems and "ad_13" in problems
+
+
+def test_true_negative_claim_about_a_funded_ad_in_another_market_is_fine(dataset_root):
+    row, regions = _row_and_regions(dataset_root)       # ad_13 is funded in Seattle, fails in Boston
+    assert consistency_problems("Fund ad_13 in Seattle; ad_13 in Boston misses the 10% limit at 12%.", row, regions) == []
+
+
+def test_unfunded_ad_described_as_booked_is_caught(dataset_root):
+    row, regions = _row_and_regions(dataset_root, "case_04")      # ad_15 is pending, not funded
+    assert consistency_problems("Book ad_15 in Seattle today.", row, regions)
+    assert consistency_problems("If its review clears, ad_15 would still cost more.", row, regions) == []
+
+
+def test_contradicting_llm_rationale_falls_back_to_the_template(dataset_root, tmp_path):
+    plan = plan_case(Dataset(dataset_root), _req(dataset_root, "case_01"), client=_client(tmp_path, rationales=[CONTRADICTION, CONTRADICTION]))
+    assert plan.meta["writer"]["source"] == "template"
+
+
+def test_verifier_blocks_a_contradicting_rationale(dataset_root):
+    import dataclasses
+    req = _req(dataset_root, "case_01")
+    plan = plan_case(Dataset(dataset_root), req)
+    bad = dataclasses.replace(plan, rationale=CONTRADICTION)
+    assert "RATIONALE_CONTRADICTS_PLAN" in {v.code for v in verify_plan(gather_evidence(Dataset(dataset_root), req), bad)}
+
+
+def test_evaluator_warns_on_a_contradicting_rationale(dataset_root):
+    with open(dataset_root / "sample_marketing_requests.csv", newline="", encoding="utf-8") as fh:
+        req_row = next(r for r in csv.DictReader(fh) if r["case_id"] == "case_01")
+    row = to_row(plan_case(Dataset(dataset_root), _req(dataset_root, "case_01")))
+    v = evaluate_row(dataset_root, req_row, {**row, "rationale": CONTRADICTION})
+    assert "RATIONALE_CONTRADICTS_PLAN" in {f.code for f in v.findings}
+
+
+def test_template_and_gold_rationales_are_consistent(dataset_root):
+    ds = Dataset(dataset_root)
+    with open(dataset_root / "sample_output.csv", newline="", encoding="utf-8") as fh:
+        gold = {r["case_id"]: r for r in csv.DictReader(fh)}
+    for req in load_requests(dataset_root / "sample_marketing_requests.csv"):
+        regions = {s.scope_id: s.region or s.country for s in ds.scopes_for_case(req.case_id)}
+        row = to_row(plan_case(ds, req))
+        assert consistency_problems(row["rationale"], row, regions) == [], (req.case_id, "template")
+        assert consistency_problems(gold[req.case_id]["rationale"], gold[req.case_id], regions) == [], (req.case_id, "gold")

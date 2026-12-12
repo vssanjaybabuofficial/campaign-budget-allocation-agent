@@ -134,7 +134,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 - [ ] A synthetic "fund nothing" row FAILs wherever a qualifying candidate exists. The gold sample rows still PASS (0 FAIL).
 **Files:** `code/evaluation/recompute.py`, `verdicts.py`, tests
 
-### - [ ] T7e (important): The rationale must agree with the plan
+### - [x] T7e (important): The rationale must agree with the plan
 **Description:** Grounding checked numbers only. Every ad id in the prose must be in the plan. A funded ad must not be described as unfunded, failing or excluded, and an unfunded ad must not be described as funded. This applies in the verifier (writer retry, then template) and in the evaluator (WARN).
 **Acceptance criteria:**
 - [ ] The reviewer's contradicting rationale for case_01 is rejected and the template is used.
