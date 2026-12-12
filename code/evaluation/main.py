@@ -27,18 +27,45 @@ def _rows(path: Path | None) -> dict[str, dict[str, str]]:
         return {r["case_id"]: r for r in csv.DictReader(fh)}
 
 
+def contract_check(pred: Path, case_ids: list[str], header_file: Path) -> list[str]:
+    """File-level contract: exact header, one row per scored case, no duplicates or extras."""
+    problems = []
+    with open(header_file, newline="", encoding="utf-8") as fh:
+        expected = next(csv.reader(fh))
+    with open(pred, newline="", encoding="utf-8") as fh:
+        reader = csv.reader(fh)
+        header = next(reader, [])
+        ids = [row[0] for row in reader if row]
+    if header != expected:
+        problems.append(f"header {header} != submission header {expected}")
+    dupes = sorted({i for i in ids if ids.count(i) > 1})
+    if dupes:
+        problems.append(f"duplicate case_id rows: {', '.join(dupes)}")
+    missing = sorted(set(case_ids) - set(ids))
+    if missing:
+        problems.append(f"missing case_id rows ({len(missing)}): {', '.join(missing[:20])}")
+    extra = sorted(set(ids) - set(case_ids))
+    if extra:
+        problems.append(f"rows for unknown case_ids: {', '.join(extra[:20])}")
+    return problems
+
+
 def cmd_evaluate(args: argparse.Namespace) -> int:
     requests, preds, gold = _rows(args.requests), _rows(args.pred), _rows(args.gold)
     verdicts = [evaluate_row(args.dataset, req, preds.get(cid), gold.get(cid)) for cid, req in requests.items()]
     extra = sorted(set(preds) - set(requests))
     md = render_markdown(verdicts, title=args.title)
+    problems = contract_check(args.pred, list(requests), args.dataset / "output.csv")
+    md = md.replace("\n## Verdicts", "\n## File contract\n\n" + ("\n".join(f"- FAIL: {p}" for p in problems)
+                    if problems else "- PASS: exact header, one row per scored case, no duplicates or extra rows.")
+                    + "\n\n## Verdicts", 1)
     if extra:
         md += f"\nRows with no matching request (ignored): {', '.join(extra)}\n"
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(md, encoding="utf-8")
     counts = Counter(v.verdict for v in verdicts)
-    print(f"{len(verdicts)} cases: PASS {counts['PASS']} WARN {counts['WARN']} FAIL {counts['FAIL']} -> {args.out}",
-          file=sys.stderr)
+    print(f"{len(verdicts)} cases: PASS {counts['PASS']} WARN {counts['WARN']} FAIL {counts['FAIL']} -> {args.out}"
+          f"{' | contract problems: ' + str(len(problems)) if problems else ''}", file=sys.stderr)
     return 0
 
 

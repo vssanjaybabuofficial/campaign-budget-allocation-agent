@@ -43,3 +43,35 @@ def test_no_secrets_or_paths_in_the_report(tmp_path):
     _trace(tmp_path, "case_1", [_call("writer", 100, 10)])
     md = render_usage(build_usage(tmp_path))
     assert "/Users/" not in md and "key" not in md.lower()
+
+
+# --- file-level contract check in the evaluator ---------------------------------------------
+
+import csv as _csv
+
+from evaluation.main import contract_check
+
+
+def _write(path, header, rows):
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = _csv.writer(fh)
+        w.writerow(header)
+        w.writerows(rows)
+
+
+HEADER = ["case_id", "allocations_json", "unallocated_budget_usd", "decision_metrics_json",
+          "creative_recommendations_json", "comparisons_json", "evidence_refs_json", "rationale"]
+
+
+def test_contract_check_passes_a_well_formed_file(dataset_root, tmp_path):
+    pred = tmp_path / "out.csv"
+    _write(pred, HEADER, [["case_1"] + ["[]", "0", "[]", "[]", "[]", "[]", "x"]])
+    assert contract_check(pred, ["case_1"], dataset_root / "output.csv") == []
+
+
+def test_contract_check_catches_header_duplicates_missing_and_extra(dataset_root, tmp_path):
+    pred = tmp_path / "out.csv"
+    _write(pred, HEADER[:-1] + ["notes"], [["case_1"] + ["[]"] * 7, ["case_1"] + ["[]"] * 7, ["case_9"] + ["[]"] * 7])
+    problems = " ".join(contract_check(pred, ["case_1", "case_2"], dataset_root / "output.csv"))
+    for token in ["header", "duplicate", "case_2", "case_9"]:
+        assert token in problems, token
