@@ -174,16 +174,16 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 **Files:** `code/agent/derived.py`, `code/agent/intent.py`, `code/evaluation/verdicts.py`, `code/tests/test_derived.py`
 **Scope:** M
 
-### - [ ] T9: Scope and evidence trap logic + the net_value / max_confirmed_outcomes objectives
+### - [x] T9: Scope and evidence trap logic + the net_value / max_confirmed_outcomes objectives
 **Description:** Handle the traps found in the samples: tracing a delivery from a count (02), historic versus bookable audiences (15, 29), non-comparable peers (33), units versus households (07), zero versus blank (24), and look-alike install leaders (14, 22, 31). Add the ranking and allocation for the two remaining objectives (03, 12, 27).
 **Acceptance criteria:**
-- [ ] Each listed sample matches gold on allocations and unallocated.
-- [ ] A tag file (`code/tests/traps.yaml`) maps each sample to its trap types, and each trap type has at least one mutated-fixture test.
-- [ ] (from T8) Minimum-evidence rule (40 scored questions): "Require at least N confirmed outcomes before funding an unproven option". Do not fund a pair below N confirmed outcomes (define "unproven" from the data). Enforce in the allocator, the verifier and the evaluator.
-- [ ] (from T8) Worst-case bounds (2 questions, e.g. case_642): unresolved items that "can add at most one" adverse event, a worst-case rate that must meet the limit, best- and worst-case rates, and the most additional adverse events tolerable.
-- [ ] (from review) Full-budget reservation alternatives ("use at most one"; project whole outcomes = floor(price × historical outcomes per historical dollar); net = outcomes × (contribution − incentive) − price). T7b supplies the per-unit values; this item implements the reservation rule.
-- [ ] (from T4) Indivisible block bookings: 20 `ad_limits` reasons say "Signed indivisible booking … full block price … No partial placement". Book whole blocks or nothing, and use the projected-count rule stated in the question ("divide its quoted budget by the historical spend … round down").
-- [ ] (from T4) Multi-slot test quotes: mutually exclusive Standard and Accelerated slots, provisional or late quotes, and roster refreshes. Choose the largest feasible slot with a settled result by the date (case_433, the last MISSING_TEST_TIMING in the full preview).
+- [x] Each listed sample matches gold on allocations and unallocated.
+- [x] A tag file (`code/tests/traps.json`, JSON to avoid a YAML dependency) maps each sample to its trap types, and each trap type has at least one mutated-fixture test.
+- [x] (from T8) Minimum-evidence rule (40 scored questions): "Require at least N confirmed outcomes before funding an unproven option". Do not fund a pair below N confirmed outcomes (define "unproven" from the data). Enforce in the allocator, the verifier and the evaluator.
+- [x] (from T8) Worst-case bounds (2 questions, e.g. case_642): unresolved items that "can add at most one" adverse event, a worst-case rate that must meet the limit, best- and worst-case rates, and the most additional adverse events tolerable.
+- [x] (from review) Full-budget reservation alternatives ("use at most one"; project whole outcomes = floor(price × historical outcomes per historical dollar); net = outcomes × (contribution − incentive) − price). T7b supplies the per-unit values; this item implements the reservation rule.
+- [x] (from T4) Indivisible block bookings: 20 `ad_limits` reasons say "Signed indivisible booking … full block price … No partial placement". Book whole blocks or nothing, and use the projected-count rule stated in the question ("divide its quoted budget by the historical spend … round down").
+- [x] (from T4) Multi-slot test quotes: mutually exclusive Standard and Accelerated slots, provisional or late quotes, and roster refreshes. Choose the largest feasible slot with a settled result by the date (case_433, the last MISSING_TEST_TIMING in the full preview).
 **Verification:** `pytest code/tests/test_traps.py`; evaluator golden diff on those cases.
 **Dependencies:** T8
 **Files:** `code/agent/allocator.py`, `code/agent/tools.py`, `code/agent/intent.py`, `code/tests/traps.yaml`, `code/tests/test_traps.py`

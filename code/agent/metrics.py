@@ -14,7 +14,7 @@ import operator as op_mod
 from dataclasses import dataclass
 from typing import Literal
 
-from agent.constraints import unit_value
+from agent.constraints import unit_value, worst_case_terms
 from agent.tools import CaseEvidence
 
 Status = Literal["confirmed", "pending", "unavailable", "partial_window", "projected"]
@@ -122,7 +122,7 @@ def metrics_for_deliveries(ev: CaseEvidence, delivery_ids: list[str]) -> tuple[f
     d_ids = sorted(delivery_ids)
     spend = round(sum(ev.deliveries[d].spend_usd for d in d_ids), 2)
     primary, outcomes = _primary(ev, d_ids, spend)
-    return spend, outcomes, primary, _secondary(ev, d_ids)
+    return spend, outcomes, primary, _worst_case(ev, _secondary(ev, d_ids))
 
 
 def compute_pair_metrics(ev: CaseEvidence) -> list[PairMetrics]:
@@ -138,3 +138,14 @@ def compute_pair_metrics(ev: CaseEvidence) -> list[PairMetrics]:
         spend, outcomes, primary, secondary = metrics_for_deliveries(ev, d_ids)
         pairs.append(PairMetrics(ad_id, scope_id, tuple(sorted(d_ids)), spend, outcomes, primary, secondary))
     return pairs
+
+
+def _worst_case(ev: CaseEvidence, s: SecondaryMetric) -> SecondaryMetric:
+    """A pending cohort whose request states its unresolved items is judged on its worst case ('projected')."""
+    terms = worst_case_terms(ev.request)
+    if not terms or s.status != "pending" or s.denominator != terms["cohort"]:
+        return s
+    worst_n = terms["known_adverse"] + terms["unresolved"] * terms["max_per_unresolved"]
+    worst = round(worst_n / terms["cohort"] * 100, 2)
+    return SecondaryMetric(s.name, worst, s.unit, "projected", (*s.sources, ev.request.case_id), s.operator,
+                           s.limit, meets_limit(worst, s.operator, s.limit), worst_n, terms["cohort"])

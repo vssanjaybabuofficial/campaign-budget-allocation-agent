@@ -24,7 +24,7 @@ import re
 from typing import Any
 
 from agent.allocator import AllocationResult, _ad_limit_usd
-from agent.constraints import SharedCap, unit_value
+from agent.constraints import SharedCap, unit_value, worst_case_terms
 from agent.metrics import PairMetrics
 from agent.tools import CaseEvidence
 
@@ -114,7 +114,7 @@ def compute_derived(ev: CaseEvidence, pairs: list[PairMetrics], result: Allocati
     """{(ad, scope): {figure: value}} for the figures the request asks for."""
     req = ev.request
     asks = asked(req.question)
-    if not asks:
+    if not asks and not worst_case_terms(req):
         return {}
     by_key = {(p.ad_id, p.scope_id): p for p in pairs}
     funded = [by_key[(a.ad_id, a.scope_id)] for a in result.allocations if (a.ad_id, a.scope_id) in by_key]
@@ -161,6 +161,16 @@ def compute_derived(ev: CaseEvidence, pairs: list[PairMetrics], result: Allocati
             put(p, "complement_counts", {"count": kept, "of": s.denominator, "pct": _r(kept / s.denominator * 100)})
         if "room" in asks and p in funded:
             put(p, "room_usd", _room(ev, p, result, list(caps)))
+
+    terms = worst_case_terms(req)
+    if terms:
+        for p in pairs:
+            if p.secondary.status == "projected" and p.secondary.denominator == terms["cohort"]:
+                cap = max_tolerable(terms["cohort"], op, limit)
+                put(p, "best_case_rate_pct", _r(terms["known_adverse"] / terms["cohort"] * 100))
+                put(p, "worst_case_rate_pct", p.secondary.value)
+                if cap is not None:
+                    put(p, "max_additional_adverse", max(0, cap - terms["known_adverse"]))
 
     if "combined" in asks and funded:
         outcomes = [p.qualifying_outcomes for p in funded]

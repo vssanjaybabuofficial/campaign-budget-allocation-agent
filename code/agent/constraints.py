@@ -99,3 +99,24 @@ def exclusive_options_mode(req: Request) -> str | None:
     if _RESERVATION.search(req.question):
         return "reservation"
     return None
+
+
+# --- worst-case bounds on an unresolved review cohort ----------------------------------------
+
+_WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+
+
+def worst_case_terms(req: Request) -> dict | None:
+    """'a fixed 100-checkout cohort: 98 have been adjudicated and two are unresolved ... each unresolved
+    checkout can add at most one misroute ... records 0 misroutes among the 98 adjudicated'."""
+    q = req.question
+    cohort = re.search(r"fixed (\d+)-[\w-]+ cohort", q)
+    unresolved = re.search(r"(\d+|" + "|".join(_WORDNUM) + r") (?:are|is) unresolved", q, re.I)
+    known = re.search(r"records (\d+) [\w-]+ among the (\d+) adjudicated", q)
+    per_item = re.search(r"can add at most (\d+|one)", q, re.I)
+    if not (cohort and unresolved and known and re.search(r"worst-case", q, re.I)):
+        return None
+    word = unresolved.group(1).lower()
+    return {"cohort": int(cohort.group(1)), "unresolved": _WORDNUM.get(word) or int(word),
+            "known_adverse": int(known.group(1)), "adjudicated": int(known.group(2)),
+            "max_per_unresolved": 1 if not per_item or per_item.group(1) == "one" else int(per_item.group(1))}

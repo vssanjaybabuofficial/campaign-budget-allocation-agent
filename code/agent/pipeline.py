@@ -67,7 +67,12 @@ def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: Allocatio
             add(sid, f"{where}: {snap.count if snap.count is not None else 'pending'} {snap.event}"
                      + (f" (settles {snap.settles_on})" if snap.settles_on and snap.count is None else ""))
         for sid in p.secondary.sources:
-            snap = next(s for s in ev.secondary if s.report_id == sid)
+            snap = next((s for s in ev.secondary if s.report_id == sid), None)
+            if snap is None:                     # the request's own statement (e.g. a worst-case bound)
+                if p.secondary.status == "projected":
+                    add(sid, f"{where}: worst-case {p.secondary.name.replace('_', ' ')} "
+                             f"{p.secondary.numerator} of {p.secondary.denominator} from the unresolved cohort in the request")
+                continue
             if snap.numerator is None:
                 add(sid, f"{where}: {snap.metric} pending until {snap.settles_on}")
             else:
@@ -158,6 +163,9 @@ def _figures_sentence(ev: CaseEvidence, derived: dict, comparisons: list[dict]) 
             cc = d["complement_counts"]
             verb = "attended" if "show" in req.secondary_metric else "passed"
             parts.append(f"{who} {cc['count']} of {cc['of']} {verb}")
+        if "worst_case_rate_pct" in d:
+            parts.append(f"{who} {d['best_case_rate_pct']:g}% best case and {d['worst_case_rate_pct']:g}% worst case, "
+                         f"absorbing at most {d.get('max_additional_adverse', 0)} more")
         if "room_usd" in d:
             parts.append(f"{who} could take {_money(d['room_usd'])} more" if d["room_usd"] else f"{who} reaches its cap")
     combined = next((d for d in derived.values() if "combined_outcomes" in d), None)

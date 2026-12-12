@@ -462,6 +462,53 @@ def _result_needed_by(question: str, as_of: date) -> date | None:
     return _resolve_date(m.group(1), as_of) if m else None
 
 
+def slot_terms(reason: str, as_of: date, source_id: str | None = None) -> list[tuple[str, TestTerms]]:
+    """Mutually exclusive test slots in one signed note: [(name, terms)], each priced as a TOTAL for both arms."""
+    if not re.search(r"slots are mutually exclusive", reason, re.I):
+        return []
+    num = r"(\d+|" + "|".join(WORDS) + r")"
+    start_m = re.search(r"\bstart\s+((?:" + "|".join(MONTHS) + r")\s+\d{1,2}|\d{4}-\d{2}-\d{2})", reason, re.I)
+    review_m = re.search(rf"allow\s+{num}\s+(?:more\s+)?days? after delivery", reason, re.I)
+    start = _resolve_date(start_m.group(1), as_of) if start_m else None
+    review = _n(review_m.group(1)) if review_m else None
+    slots = []
+    for sentence in re.split(r"(?<=\.)\s+", reason):
+        m = re.match(r"(\w+) costs \$(\d+(?:\.\d+)?) total", sentence)
+        if not m:
+            continue
+        need = re.search(rf"needs\s+{num}\b", sentence, re.I)
+        avail = re.search(rf"has\s+{num}\s+(?:available|approved unique users) per arm", sentence, re.I)
+        per_day = re.search(rf"(?:delivers|deliver)\s+{num}\s+per arm per day", sentence, re.I)
+        pick = lambda mm: _n(mm.group(1)) if mm else None
+        slots.append((m.group(1), TestTerms(per_arm_usd=float(m.group(2)) / 2, required_per_arm=pick(need),
+                                            available_per_arm=pick(avail), assign_per_day=pick(per_day),
+                                            review_days=review, start_date=start, source_id=source_id)))
+    return slots
+
+
+def _choose_slot(ev: CaseEvidence, rollout: float) -> dict[str, Any] | None:
+    """'Choose the largest feasible slot': fits the budget, the sample and the result date; largest sample wins."""
+    req = ev.request
+    for lim in sorted([*ev.active_limits, *ev.upcoming_limits], key=lambda l: l.limit_id):
+        slots = slot_terms(lim.reason, req.as_of, lim.limit_id)
+        if not slots:
+            continue
+        needed_by = _result_needed_by(req.question, req.as_of)
+        rows = []
+        for name, terms in slots:
+            f = feasibility(terms, req.budget_usd, rollout, needed_by)
+            f["cost_basis"] = f"{name} slot, {_money(2 * terms.per_arm_usd)} total for both arms"
+            rows.append({"slot": name, **f})
+        ok = [r for r in rows if r["fits_budget"] and r.get("sample_feasible", True) and r.get("fits_deadline", True)]
+        best = max(ok or rows, key=lambda r: (r.get("required_per_arm") or 0, -r["estimated_cost_usd"]))
+        chosen = {k: v for k, v in best.items() if k != "slot"}
+        chosen.update({"chosen_slot": best["slot"] if ok else None, "slots": rows, "terms_source_id": lim.limit_id})
+        if not ok:
+            chosen["slot_note"] = "No slot fits the budget, sample and result date; the largest is shown for reference."
+        return chosen
+    return None
+
+
 def _case_test_terms(ev: CaseEvidence) -> TestTerms | None:
     for lim in sorted([*ev.active_limits, *ev.upcoming_limits], key=lambda l: l.limit_id):
         t = terms_from_limit_reason(lim.reason, ev.request.as_of, lim.limit_id)
@@ -520,6 +567,11 @@ def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationR
                          "condition_met": condition["condition_met"], "condition_state": condition["state"],
                          "condition_source_id": condition["source"],
                          "recommendation": "run" if condition["condition_met"] else "hold"})
+    rollout_total = sum(a.amount_usd for a in result.allocations)
+    slot = None if terms_from_question(req.question) else _choose_slot(ev, rollout_total)
+    if slot:
+        proposal.update(slot)
+        return proposal
     terms = terms_from_question(req.question) or _case_test_terms(ev)
     if terms:
         rollout = sum(a.amount_usd for a in result.allocations)

@@ -170,6 +170,9 @@ class Truth:
         else:
             s_val = round(100.0 * sum(s[0] for s in secs) / sum(s[1] for s in secs), 2)
             s_status = "confirmed"
+        wc = self.worst_case()
+        if s_status == "pending" and wc and sum(x[1] for x in secs if x) == wc[0]:
+            s_val, s_status = round((wc[1] + wc[2]) / wc[0] * 100, 2), "projected"   # judged on the worst case
         meets = None if s_val is None else _CMP[self.req.operator](s_val, self.req.limit_pct)
 
         decoys = {}
@@ -274,6 +277,19 @@ class Truth:
                 if when <= self.req.as_of and (best is None or when > best[0]):
                     best = (when, amount)
         return [(covered, best[1])] if best else []
+
+    def worst_case(self) -> tuple[int, int, int] | None:
+        """(cohort, known adverse, max added by unresolved items), parsed independently from the request."""
+        q = self.question
+        low = q.lower()
+        if "worst-case" not in low or "fixed " not in low or "unresolved" not in low:
+            return None
+        cohort = int(low.split("fixed ", 1)[1].split("-", 1)[0])
+        words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+        unresolved_tok = low.split(" unresolved", 1)[0].split()[-2]
+        unresolved = words.get(unresolved_tok) or int(unresolved_tok)
+        known = int(low.split("records ", 1)[1].split()[0])
+        return cohort, known, unresolved
 
     def signed_price(self, scope_id: str, ad_id: str) -> float | None:
         rows = self._q("SELECT max_spend_usd FROM ad_limits.ad_limits WHERE scope_id = ? AND ad_id = ? "
