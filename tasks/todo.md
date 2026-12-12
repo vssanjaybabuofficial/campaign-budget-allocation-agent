@@ -59,14 +59,14 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 **Files:** `code/agent/comparisons.py`, `code/agent/evidence.py`, `code/evaluation/recompute.py`, `code/tests/test_comparisons.py`
 **Scope:** M
 
-### - [ ] T5: Intent (regex first, then Ollama) + LLM client with cache and token accounting
+### - [x] T5: Intent (regex first, then Ollama) + LLM client with cache and token accounting
 **Description:** `llm.py`: an Ollama HTTP client in JSON mode with temperature 0, a sha256 response cache and per-call token logging. `intent.py`: regex rules for markets, exclusions, prices and dates, then the LLM fills the remaining fields, validated against a schema.
 **Acceptance criteria:**
 - [ ] case_04: "Boston is closed" → Boston scopes excluded. The intent says today's evidence only, and the pending variant is reported but not funded.
 - [ ] If the LLM is down or returns invalid JSON, the regex intent is used and the run still completes.
 - [ ] Trap: injecting an intent that tries to add an excluded or ineligible scope → the verifier still blocks it.
 **Verification:** `pytest code/tests/test_intent.py`; run case_04 with and without `--no-llm`.
-- [ ] (from T4) The LLM names the element to test from the question (e.g. "earlier prompt", "dresser model check"). Today the regex falls back to "creative element named in the request" (case_50, case_138).
+- [x] (from T4) The LLM names the element to test from the question (e.g. "earlier prompt", "dresser model check"). Today the regex falls back to "creative element named in the request" (case_50, case_138).
 **Dependencies:** T2
 **Files:** `code/agent/llm.py`, `code/agent/intent.py`, `code/tests/test_intent.py`
 **Scope:** M

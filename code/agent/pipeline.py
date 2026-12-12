@@ -1,12 +1,11 @@
 """Per-case pipeline: evidence → metrics → allocation → plan. (T2: no LLM, templated prose.)"""
 from __future__ import annotations
 
-from typing import Iterable
-
 from agent.allocator import AllocationResult, allocate
 from agent.comparisons import analyze_comparisons, propose_test
 from agent.data import Dataset, Request
-from agent.intent import detect_asks
+from agent.intent import build_intent
+from agent.llm import LLMClient
 from agent.metrics import PairMetrics, compute_pair_metrics
 from agent.schema import (
     AllocationOut, CasePlan, DecisionMetricOut, EvidenceRef, PrimaryOut, SecondaryOut,
@@ -100,16 +99,22 @@ def _template_rationale(ev: CaseEvidence, pairs: list[PairMetrics], result: Allo
     return text
 
 
-def plan_case(ds: Dataset, req: Request, *, use_llm: bool = False,
-              excluded_scope_ids: Iterable[str] = ()) -> CasePlan:
+def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None) -> CasePlan:
+    """Evidence → intent → metrics → allocation (guardrail) → comparisons → plan.
+
+    The LLM (if any) only shapes the intent; the allocation is computed afterwards
+    by deterministic code and the intent can only remove scopes, never add them.
+    """
+    calls_before = len(client.calls) if client else 0
     ev = gather_evidence(ds, req)
+    intent = build_intent(ev, client)
     pairs = compute_pair_metrics(ev)
-    result = allocate(ev, pairs, excluded_scope_ids)
+    result = allocate(ev, pairs, intent.excluded_scope_ids)
     eligible = {s.scope_id for s in ev.scopes if s.eligible}
     reported = [p for p in pairs if p.scope_id in eligible]   # gold reports eligible scopes only
     comparisons = analyze_comparisons(ev)
-    if "test_design" in detect_asks(req.question):
-        proposal = propose_test(ev, pairs, result)
+    if "test_design" in intent.asks:
+        proposal = propose_test(ev, pairs, result, intent.test_element, intent.test_change)
         if proposal:
             comparisons.append(proposal)
     return CasePlan(
@@ -121,4 +126,6 @@ def plan_case(ds: Dataset, req: Request, *, use_llm: bool = False,
         comparisons=comparisons,
         evidence_refs=_evidence_refs(ev, reported, result, comparisons),
         rationale=_template_rationale(ev, pairs, result),
+        meta={"intent": intent.to_dict(), "tool_calls": ev.tool_calls,
+              "llm_calls": client.records_since(calls_before) if client else []},
     )

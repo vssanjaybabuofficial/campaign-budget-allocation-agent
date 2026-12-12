@@ -349,9 +349,10 @@ def _case_test_terms(ev: CaseEvidence) -> TestTerms | None:
     return None
 
 
-def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult) -> dict[str, Any] | None:
+def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult,
+                 element: str | None = None, change: str | None = None) -> dict[str, Any] | None:
     req = ev.request
-    element = _element(req.question)
+    element = element or _element(req.question)
     funded = [a.ad_id for a in result.allocations]
     candidates = funded or [p.ad_id for p in pairs]
     if not candidates:
@@ -376,7 +377,7 @@ def propose_test(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationR
             f"{_pct(req.secondary_limit_pct)} once both arms settle; otherwise keep the current {base}.")
     proposal: dict[str, Any] = {
         "status": "proposed", "comparison_id": None,
-        "arms": [f"current {base} {element}", f"{base} with a revised {element}"],
+        "arms": [f"current {base} {element}", f"{base}: {change.rstrip('.')}" if change else f"{base} with a revised {element}"],
         "varied": [element], "held_fixed": held, "decision_rule": rule, "base_ad_variant_id": base,
     }
     terms = terms_from_question(req.question) or _case_test_terms(ev)

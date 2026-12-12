@@ -13,6 +13,7 @@ CODE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(CODE_DIR))
 
 from agent.data import Dataset, load_requests  # noqa: E402
+from agent.llm import DEFAULT_HOST, DEFAULT_MODEL, LLMClient  # noqa: E402
 from agent.pipeline import plan_case  # noqa: E402
 from agent.schema import HEADER, to_row  # noqa: E402
 from agent.tools import gather_evidence  # noqa: E402
@@ -32,10 +33,12 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"unknown case ids: {sorted(missing)}", file=sys.stderr)
             return 2
 
+    client = None if args.no_llm else LLMClient(cache_dir=args.cache_dir, model=args.model, host=args.ollama_host)
     rows, failures = [], 0
     for req in requests:
-        plan = plan_case(ds, req, use_llm=not args.no_llm)
-        violations = verify_plan(gather_evidence(ds, req), plan)
+        plan = plan_case(ds, req, client=client)
+        violations = verify_plan(gather_evidence(ds, req), plan,
+                                 excluded_scope_ids=plan.meta["intent"]["excluded_scope_ids"])
         if violations:
             failures += 1
             for v in violations:
@@ -49,6 +52,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         writer.writeheader()
         writer.writerows(rows)
     print(f"wrote {len(rows)} rows to {args.out} ({failures} blocked by verifier)", file=sys.stderr)
+    if client:
+        u = client.usage_summary()
+        print(f"llm {u['model']}: {u['calls']} calls ({u['cached_calls']} cached, {u['failed_calls']} failed), "
+              f"{u['prompt_tokens']} prompt + {u['completion_tokens']} completion tokens", file=sys.stderr)
     return 1 if failures else 0
 
 
@@ -61,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     run.add_argument("--case", action="append", help="limit to these case ids (repeatable)")
     run.add_argument("--no-llm", action="store_true", help="regex intent + templated prose only")
+    run.add_argument("--model", default=DEFAULT_MODEL)
+    run.add_argument("--ollama-host", default=DEFAULT_HOST)
+    run.add_argument("--cache-dir", type=Path, default=CODE_DIR / "cache")
     run.set_defaults(func=cmd_run)
     args = parser.parse_args(argv)
     return args.func(args)

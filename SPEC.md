@@ -70,7 +70,8 @@ Request columns: `as_of`, `decision_deadline`, `budget_usd`, `objective`
 
 ## Tech Stack
 - Python 3.14 (system), stdlib `sqlite3`, `csv`, `json`, `concurrent.futures`.
-- Ollama over HTTP via `urllib`, so there is no SDK dependency. Model: `gemma4:latest`, with `format: json` and temperature 0.
+- Ollama over HTTP via `urllib`, so there is no SDK dependency. Model: `gemma4:latest`, with `format: json`, temperature 0, seed 0 and `think: false` (measured on a warm call: 1 s and 8 output tokens with it off, 15 s and 155 tokens with it on).
+- The intent can only remove options and name the test element. LLM market exclusions apply only when the request's own sentence carries a closure phrase; procedural or metric wording, and any echo of the prompt's examples, is rejected in favor of the regex fallback.
 - `ffmpeg` (already installed) for keyframes.
 - `pytest` for unit tests (dev only).
 - Cache: `code/cache/` holds creative cards and LLM responses keyed by sha256(prompt), so reruns are free and repeatable.

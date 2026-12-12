@@ -62,6 +62,7 @@ class CasePlan:
     comparisons: list[dict[str, Any]]
     evidence_refs: list[EvidenceRef]
     rationale: str
+    meta: dict[str, Any] = field(default_factory=dict)   # intent, LLM usage — traces only, never serialized
 
 
 def _num(x: float | int | None) -> float | int | None:
