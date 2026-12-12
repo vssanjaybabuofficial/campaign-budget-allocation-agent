@@ -275,6 +275,12 @@ class Truth:
                     best = (when, amount)
         return [(covered, best[1])] if best else []
 
+    def signed_price(self, scope_id: str, ad_id: str) -> float | None:
+        rows = self._q("SELECT max_spend_usd FROM ad_limits.ad_limits WHERE scope_id = ? AND ad_id = ? "
+                       "AND reported_on <= ? AND effective_on <= ? ORDER BY effective_on DESC, reported_on DESC, "
+                       "limit_id DESC LIMIT 1", scope_id, ad_id, self.req.as_of, self.req.as_of)
+        return rows[0][0] if rows else None
+
     # -- caps --------------------------------------------------------------------
     def ad_limit_usd(self, scope_id: str, ad_id: str) -> float:
         rows = self._q(

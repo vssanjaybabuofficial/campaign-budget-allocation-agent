@@ -18,7 +18,7 @@ import math
 from dataclasses import dataclass
 from typing import Iterable
 
-from agent.constraints import SharedCap
+from agent.constraints import SharedCap, exclusive_options_mode, min_evidence, unit_value
 from agent.metrics import PairMetrics
 from agent.tools import CaseEvidence
 
@@ -74,6 +74,9 @@ def candidate_reason(ev: CaseEvidence, pair: PairMetrics, excluded: set[str]) ->
         return "net_value_not_positive"          # never fund a plan that loses money
     if pair.secondary.meets_limit is not True:
         return "secondary_fails_limit" if pair.secondary.meets_limit is False else f"secondary_{pair.secondary.status}"
+    need = min_evidence(ev.request)
+    if need is not None and (pair.qualifying_outcomes or 0) < need:
+        return "below_min_evidence"               # 'require at least N confirmed outcomes before funding'
     return None
 
 
@@ -132,3 +135,60 @@ def allocate(ev: CaseEvidence, pairs: list[PairMetrics], excluded_scope_ids: Ite
 
     total = sum(a.amount_usd for a in allocations)
     return AllocationResult(allocations, round(budget - total, 2), skipped)
+
+
+# --- exclusive options: whole signed blocks or full-budget reservations ----------------------
+
+def option_table(ev: CaseEvidence, pairs: list[PairMetrics]) -> dict[tuple[str, str], dict]:
+    """Projected result of booking each signed option whole: floor(price × outcomes / historical spend)."""
+    req = ev.request
+    table = {}
+    for p in pairs:
+        lim = ev.limit_for(p.scope_id, p.ad_id)
+        if lim is None or lim.max_spend_usd is None or not p.spend_usd or p.qualifying_outcomes is None:
+            continue
+        price = lim.max_spend_usd
+        projected = math.floor(price * p.qualifying_outcomes / p.spend_usd + 1e-9)
+        row = {"block_price_usd": price, "projected_outcomes": projected, "price_source": lim.limit_id}
+        if req.objective == "net_value":
+            per_unit, _ = unit_value(ev, p.ad_id, p.scope_id)
+            if per_unit is not None:
+                row["projected_net_value_usd"] = round(projected * (per_unit - (req.incentive_cost_usd or 0.0)) - price, 2)
+        elif req.objective == "cost_per_outcome" and projected:
+            row["projected_cost_per_outcome_usd"] = round(price / projected, 2)
+        table[(p.ad_id, p.scope_id)] = row
+    return table
+
+
+def allocate_exclusive(ev: CaseEvidence, pairs: list[PairMetrics], excluded_scope_ids: Iterable[str] = ()
+                       ) -> tuple[AllocationResult, dict[tuple[str, str], dict]]:
+    """At most one option, booked at exactly its signed price, chosen on its projected result."""
+    excluded = set(excluded_scope_ids)
+    req = ev.request
+    table = option_table(ev, pairs)
+    skipped, scored = [], []
+    for p in pairs:
+        reason = candidate_reason(ev, p, excluded)
+        opt = table.get((p.ad_id, p.scope_id))
+        if reason is None and opt is None:
+            reason = "no_signed_price"
+        elif reason is None and opt["block_price_usd"] > req.budget_usd:
+            reason = "price_over_budget"
+        elif reason is None and req.objective == "net_value" and not (opt.get("projected_net_value_usd") or 0) > 0:
+            reason = "projected_net_value_not_positive"
+        if reason:
+            skipped.append(Skipped(p.ad_id, p.scope_id, reason))
+            continue
+        key = {"max_confirmed_outcomes": opt["projected_outcomes"],
+               "net_value": opt.get("projected_net_value_usd", -math.inf),
+               "cost_per_outcome": -(opt.get("projected_cost_per_outcome_usd") or math.inf)}[req.objective]
+        scored.append((key, -opt["block_price_usd"], p.scope_id, p.ad_id, p, opt))
+    if not scored:
+        return AllocationResult([], round(req.budget_usd, 2), skipped), table
+    scored.sort(key=lambda t: (t[0], t[1], t[2], t[3]), reverse=True)
+    best, best_opt = scored[0][4], scored[0][5]
+    for _, _, _, _, p, _ in scored[1:]:
+        skipped.append(Skipped(p.ad_id, p.scope_id, "a_better_exclusive_option_was_booked"))
+    amount = int(best_opt["block_price_usd"])
+    alloc = Allocation(best.ad_id, best.scope_id, amount, "exclusive_option", (best.scope_id, best_opt["price_source"]))
+    return AllocationResult([alloc], round(req.budget_usd - amount, 2), skipped), table

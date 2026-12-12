@@ -77,3 +77,25 @@ def unit_value(ev, ad_id: str, scope_id: str | None) -> tuple[float | None, str 
         if m:
             return float(m.group(1)), lim.limit_id
     return None, None
+
+
+# --- minimum evidence and exclusive options ------------------------------------------------
+
+_MIN_EVIDENCE = re.compile(r"Require at least (\d+) confirmed outcomes before funding", re.I)
+_BLOCK = re.compile(r"No partial blocks|at most one complete block", re.I)
+_RESERVATION = re.compile(r"full-budget alternatives|Use at most one and leave the budget", re.I)
+
+
+def min_evidence(req: Request) -> int | None:
+    """'Require at least N confirmed outcomes before funding an unproven option.'"""
+    m = _MIN_EVIDENCE.search(req.question)
+    return int(m.group(1)) if m else None
+
+
+def exclusive_options_mode(req: Request) -> str | None:
+    """'block': book at most one whole signed block; 'reservation': at most one full-budget reservation."""
+    if _BLOCK.search(req.question):
+        return "block"
+    if _RESERVATION.search(req.question):
+        return "reservation"
+    return None

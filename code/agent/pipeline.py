@@ -1,12 +1,12 @@
 """Per-case pipeline: evidence → metrics → allocation → plan. (T2: no LLM, templated prose.)"""
 from __future__ import annotations
 
-from agent.allocator import AllocationResult, allocate
+from agent.allocator import AllocationResult, allocate, allocate_exclusive
 import dataclasses
 from pathlib import Path
 
 from agent.comparisons import analyze_comparisons, propose_test
-from agent.constraints import shared_caps
+from agent.constraints import exclusive_options_mode, shared_caps
 from agent.derived import budget_figures, compute_derived
 from agent.creative import _COPY_ELEMENT, creative_recommendation, load_card, window
 from agent.data import Dataset, Request
@@ -237,10 +237,16 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
     intent = build_intent(ev, client)
     pairs = compute_pair_metrics(ev)
     caps = shared_caps(req)
-    result = allocate(ev, pairs, intent.excluded_scope_ids, caps)
+    options: dict = {}
+    if exclusive_options_mode(req):
+        result, options = allocate_exclusive(ev, pairs, intent.excluded_scope_ids)
+    else:
+        result = allocate(ev, pairs, intent.excluded_scope_ids, caps)
     eligible = {s.scope_id for s in ev.scopes if s.eligible}
     reported = [p for p in pairs if p.scope_id in eligible]   # gold reports eligible scopes only
     derived = compute_derived(ev, pairs, result, caps)
+    for key, opt in options.items():          # projected results of each whole option, for every option
+        derived.setdefault(key, {}).update({k: v for k, v in opt.items() if k != "price_source"})
     comparisons = analyze_comparisons(ev)
     creative_recs: list[dict] = []
     writer_meta: dict = {}

@@ -129,14 +129,41 @@ def _check_decision(v: CaseVerdict, truth: Truth, allocations: list[dict], unall
                   f"{' + '.join(sorted(covered_ads))}: {placed} > shared cap {cap:g} stated in the request")
 
 
+_EXCLUSIVE = re.compile(r"No partial blocks|at most one complete block|full-budget alternatives|Use at most one and leave", re.I)
+_MIN_EVIDENCE = re.compile(r"Require at least (\d+) confirmed outcomes", re.I)
+
+
+def _check_request_rules(v: CaseVerdict, truth: Truth, allocations: list[dict]) -> None:
+    """Rules stated in the request: one whole signed option only; a minimum of confirmed outcomes."""
+    if _EXCLUSIVE.search(truth.question):
+        if len(allocations) > 1:
+            v.add("decision", "FAIL", "EXCLUSIVE_OPTION_RULE", f"{len(allocations)} options booked; the request allows one")
+        for a in allocations:
+            price = truth.signed_price(a["scope"]["scope_id"], a["ad_variant_id"])
+            if price is None or not _close(a["allocation_usd"], price):
+                v.add("decision", "FAIL", "EXCLUSIVE_OPTION_RULE",
+                      f"{a['ad_variant_id']}: {a['allocation_usd']} is not the whole signed price ({price})")
+    m = _MIN_EVIDENCE.search(truth.question)
+    if m:
+        pairs = truth.pairs()
+        for a in allocations:
+            p = pairs.get((a["ad_variant_id"], a["scope"]["scope_id"]))
+            if p is not None and (p.outcomes or 0) < int(m.group(1)):
+                v.add("decision", "FAIL", "BELOW_MIN_EVIDENCE",
+                      f"{a['ad_variant_id']}: {p.outcomes} confirmed outcomes < required {m.group(1)}")
+
+
 def _check_missed(v: CaseVerdict, truth: Truth, allocations: list[dict], unallocated: float | None) -> None:
     """Budget left while a qualifying candidate still has room under every cap is a missed decision."""
-    if unallocated is None or unallocated < 1:
-        return
+    if unallocated is None or unallocated < 1 or _EXCLUSIVE.search(truth.question):
+        return                                    # exclusive whole-option requests leave the rest open on purpose
+    need = _MIN_EVIDENCE.search(truth.question)
     placed: dict[tuple[str, str], float] = defaultdict(float)
     for a in allocations:
         placed[(a["ad_variant_id"], a["scope"]["scope_id"])] += a["allocation_usd"]
     for p in truth.qualifying():
+        if need and (p.outcomes or 0) < int(need.group(1)):
+            continue
         room = truth.room(p, placed, unallocated)
         if room >= 1:
             v.add("decision", "FAIL", "MISSED_CANDIDATE",
@@ -406,6 +433,7 @@ def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, st
     truth = Truth(Path(root), request_row)
     _check_decision(v, truth, cells["allocations_json"], unallocated)
     _check_missed(v, truth, cells["allocations_json"], unallocated)
+    _check_request_rules(v, truth, cells["allocations_json"])
     _check_reasoning(v, truth, cells["decision_metrics_json"], cells["allocations_json"])
     _check_derived(v, truth, cells["decision_metrics_json"])
     _check_evidence(v, truth, cells)
