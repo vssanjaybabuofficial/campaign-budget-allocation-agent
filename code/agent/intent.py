@@ -139,6 +139,9 @@ def build_intent(ev: CaseEvidence, client: LLMClient | None = None) -> Intent:
     intent = regex_intent(ev)
     if client is None:
         return intent
+    if "test_design" not in intent.asks and not _CLOSURE_WORDS.search(ev.request.question):
+        intent.notes.append("llm not needed: no test to name and no closure wording to corroborate")
+        return intent
     result = client.chat_json(_SYSTEM, _prompt(ev), purpose="intent")
     if result.data is None:
         intent.notes.append(f"llm unavailable ({result.error}); regex intent used")

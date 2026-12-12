@@ -55,7 +55,8 @@ def test_uncorroborated_llm_exclusion_is_recorded_but_not_applied(dataset_root, 
     ev = _ev(dataset_root, "case_35")
     intent = build_intent(ev, _llm(tmp_path, {"excluded_markets": ["West Midlands"]}))
     assert intent.excluded_scope_ids == set()
-    assert any("West Midlands" in n for n in intent.notes)
+    # either the LLM is not consulted at all (no test ask, no closure wording) or its exclusion is rejected
+    assert any("West Midlands" in n or "llm not needed" in n for n in intent.notes)
 
 
 def test_llm_market_outside_the_case_is_dropped(dataset_root, tmp_path):

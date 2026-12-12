@@ -14,11 +14,8 @@ sys.path.insert(0, str(CODE_DIR))
 
 from agent.data import Dataset, load_requests  # noqa: E402
 from agent.llm import DEFAULT_HOST, DEFAULT_MODEL, LLMClient  # noqa: E402
-from agent.pipeline import plan_case, safe_plan  # noqa: E402
+from agent.runner import run_cases  # noqa: E402
 from agent.schema import HEADER, to_row  # noqa: E402
-from agent.tools import gather_evidence  # noqa: E402
-from agent.trace import write_trace  # noqa: E402
-from agent.verifier import verify_plan  # noqa: E402
 
 DEFAULT_DATASET = CODE_DIR.parent / "dataset"
 
@@ -35,27 +32,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             return 2
 
     client = None if args.no_llm else LLMClient(cache_dir=args.cache_dir, model=args.model, host=args.ollama_host)
-    rows, failures = [], 0
-    for req in requests:
-        plan = plan_case(ds, req, client=client)
-        ev = gather_evidence(ds, req)
-        violations = verify_plan(ev, plan, excluded_scope_ids=plan.meta["intent"]["excluded_scope_ids"])
-        if violations:
-            # Never drop a case: write a safe zero-allocation row that says why the plan was withheld.
-            failures += 1
-            for v in violations:
-                print(f"{req.case_id} {v.code}: {v.detail}", file=sys.stderr)
-            plan = safe_plan(req, [f"{v.code}: {v.detail}" for v in violations])
-        row = to_row(plan)
-        write_trace(args.traces_dir, req, ev, plan, row, violations)
-        rows.append(row)
-
+    rows, stats = run_cases(args.dataset, requests, client, args.traces_dir, workers=args.workers, resume=args.resume)
+    failures = stats["withheld"] + stats["errors"]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=HEADER, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    print(f"wrote {len(rows)} rows to {args.out} ({failures} withheld by the verifier as safe zero rows)", file=sys.stderr)
+    print(f"wrote {len(rows)} rows to {args.out} (planned {stats['planned']}, reused {stats['reused']}, "
+          f"withheld {stats['withheld']}, errors {stats['errors']})", file=sys.stderr)
     if client:
         u = client.usage_summary()
         print(f"llm {u['model']}: {u['calls']} calls ({u['cached_calls']} cached, {u['failed_calls']} failed), "
@@ -101,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--ollama-host", default=DEFAULT_HOST)
     run.add_argument("--cache-dir", type=Path, default=CODE_DIR / "cache")
     run.add_argument("--traces-dir", type=Path, default=CODE_DIR / "traces")
+    run.add_argument("--workers", type=int, default=1, help="cases planned in parallel")
+    run.add_argument("--resume", action="store_true", help="reuse finished cases from the traces directory")
     run.set_defaults(func=cmd_run)
     bc = sub.add_parser("build-creatives", help="describe media once with the vision model (cached)")
     bc.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)

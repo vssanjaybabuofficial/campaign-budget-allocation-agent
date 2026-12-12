@@ -240,7 +240,8 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
     The LLM (if any) only shapes the intent; the allocation is computed afterwards
     by deterministic code and the intent can only remove scopes, never add them.
     """
-    calls_before = len(client.calls) if client else 0
+    if client:
+        client.tag(req.case_id)
     ev = gather_evidence(ds, req)
     intent = build_intent(ev, client)
     pairs = compute_pair_metrics(ev)
@@ -296,7 +297,7 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
     return dataclasses.replace(plan, rationale=rationale, meta={
         "intent": intent.to_dict(), "tool_calls": ev.tool_calls, "writer": writer_meta,
         "fact_sheet": fact_sheet(row, req, [template], labels),
-        "llm_calls": client.records_since(calls_before) if client else []})
+        "llm_calls": client.records_for(req.case_id) if client else []})
 
 
 def safe_plan(req: Request, problems: list[str]) -> CasePlan:

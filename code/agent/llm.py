@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import threading
 import time
 import urllib.request
 from collections import defaultdict
@@ -40,6 +41,7 @@ class LLMResult:
 @dataclass
 class CallRecord:
     purpose: str
+    tag: str | None
     model: str
     cached: bool
     prompt_tokens: int
@@ -66,6 +68,7 @@ class LLMClient:
     enabled: bool = True
     transport: Transport | None = None
     calls: list[CallRecord] = field(default_factory=list)
+    _local: threading.local = field(default_factory=threading.local, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.cache_dir = Path(self.cache_dir)
@@ -137,6 +140,13 @@ class LLMClient:
     def records_since(self, index: int) -> list[dict[str, Any]]:
         return [asdict(r) for r in self.calls[index:]]
 
+    def tag(self, value: str | None) -> None:
+        """Label the calls this thread makes (e.g. with a case id), so parallel cases keep their own records."""
+        self._local.tag = value
+
+    def records_for(self, value: str) -> list[dict[str, Any]]:
+        return [asdict(r) for r in list(self.calls) if r.tag == value]
+
     # -- internals ----------------------------------------------------------------
     def _key(self, payload: dict[str, Any]) -> str:
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
@@ -156,11 +166,11 @@ class LLMClient:
     def _cache_put(self, key: str, r: LLMResult) -> None:
         path = self._cache_path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_name(f"{path.name}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps({"data": r.data, "raw": r.raw, "prompt_tokens": r.prompt_tokens,
                                    "completion_tokens": r.completion_tokens, "model": self.model}), encoding="utf-8")
         tmp.replace(path)
 
     def _log(self, purpose: str, r: LLMResult) -> None:
-        self.calls.append(CallRecord(purpose, self.model, r.cached, r.prompt_tokens, r.completion_tokens,
-                                     r.latency_ms, r.error))
+        self.calls.append(CallRecord(purpose, getattr(self._local, "tag", None), self.model, r.cached,
+                                     r.prompt_tokens, r.completion_tokens, r.latency_ms, r.error))

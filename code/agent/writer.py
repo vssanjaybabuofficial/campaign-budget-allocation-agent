@@ -110,7 +110,6 @@ def fact_sheet(row: dict[str, str], req: Request, notes: list[str],
         "allocations": cells["allocations_json"], "unallocated_budget_usd": row["unallocated_budget_usd"],
         "metrics": cells["decision_metrics_json"], "comparisons": cells["comparisons_json"],
         "creative_recommendations": cells["creative_recommendations_json"],
-        "evidence": [f"{e['source_id']}: {e['detail']}" for e in cells["evidence_refs_json"]],
         "planner_notes": notes,
     }, labels or {})
 

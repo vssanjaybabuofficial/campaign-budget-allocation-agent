@@ -25,11 +25,11 @@ def test_blocked_case_still_gets_a_safe_row(dataset_root):
     assert verify_plan(gather_evidence(Dataset(dataset_root), req), plan) == []
 
 
-def test_main_writes_safe_rows_instead_of_dropping_cases():
+def test_runner_writes_safe_rows_instead_of_dropping_cases():
     import inspect
-    import main
-    source = inspect.getsource(main.cmd_run)
-    assert "safe_plan(" in source and "continue" not in source.split("if violations:")[1].split("rows.append")[0]
+    from agent import runner
+    source = inspect.getsource(runner._plan_one)
+    assert source.count("safe_plan(") == 2          # one for a verifier block, one for a crash
 
 
 def test_usage_summary_reports_cached_tokens_separately(tmp_path):
