@@ -129,6 +129,22 @@ def _check_decision(v: CaseVerdict, truth: Truth, allocations: list[dict], unall
                   f"{' + '.join(sorted(covered_ads))}: {placed} > shared cap {cap:g} stated in the request")
 
 
+def _check_missed(v: CaseVerdict, truth: Truth, allocations: list[dict], unallocated: float | None) -> None:
+    """Budget left while a qualifying candidate still has room under every cap is a missed decision."""
+    if unallocated is None or unallocated < 1:
+        return
+    placed: dict[tuple[str, str], float] = defaultdict(float)
+    for a in allocations:
+        placed[(a["ad_variant_id"], a["scope"]["scope_id"])] += a["allocation_usd"]
+    for p in truth.qualifying():
+        room = truth.room(p, placed, unallocated)
+        if room >= 1:
+            v.add("decision", "FAIL", "MISSED_CANDIDATE",
+                  f"{p.ad_id}/{p.scope_id} qualifies ({truth.req.objective} {p.primary_value}, "
+                  f"secondary {p.secondary_value}%) and could take ${math.floor(room)} more while "
+                  f"${unallocated:g} stays unallocated")
+
+
 def _check_reasoning(v: CaseVerdict, truth: Truth, metrics: list[dict], allocations: list[dict]) -> None:
     pairs = truth.pairs()
     reported = set()
@@ -320,6 +336,7 @@ def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, st
 
     truth = Truth(Path(root), request_row)
     _check_decision(v, truth, cells["allocations_json"], unallocated)
+    _check_missed(v, truth, cells["allocations_json"], unallocated)
     _check_reasoning(v, truth, cells["decision_metrics_json"], cells["allocations_json"])
     _check_evidence(v, truth, cells)
     _check_comparisons(v, truth, cells)

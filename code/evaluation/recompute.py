@@ -223,6 +223,33 @@ class Truth:
                 return float(reason.split("Contribution is $", 1)[1].split()[0].rstrip(".,"))
         return None
 
+    # -- the decision, re-derived independently --------------------------------------
+    def qualifying(self) -> list[PairTruth]:
+        """Pairs that may be funded: eligible scope, confirmed primary, within the limit, positive net value."""
+        out = []
+        for (ad, scope_id), p in self.pairs().items():
+            scope = self.scopes.get(scope_id)
+            if not scope or not scope["eligible"] or p.primary_status != "confirmed" or p.primary_value is None:
+                continue
+            if p.meets_limit is not True:
+                continue
+            if self.req.objective == "net_value" and p.primary_value <= 0:
+                continue
+            out.append(p)
+        return out
+
+    def room(self, p: PairTruth, placed: dict[tuple[str, str], float], unallocated: float) -> float:
+        """Dollars this pair could still take given what the plan placed: every cap, then the budget left."""
+        scope_cap = self.scopes[p.scope_id]["max_spend_usd"]
+        in_scope = sum(a for (_, sid), a in placed.items() if sid == p.scope_id)
+        bounds = [unallocated, self.ad_limit_usd(p.scope_id, p.ad_id) - placed.get((p.ad_id, p.scope_id), 0)]
+        if scope_cap is not None:
+            bounds.append(scope_cap - in_scope)
+        for covered, cap in self.question_shared_caps():
+            if p.ad_id in covered:
+                bounds.append(cap - sum(a for (ad, _), a in placed.items() if ad in covered))
+        return min(bounds)
+
     # -- caps stated in the request text (own parser; not shared with the agent) --
     def question_shared_caps(self) -> list[tuple[set[str], float]]:
         """[(covered ad ids, cap in force at as_of)] from 'shared cap covers ... together' statements."""

@@ -127,7 +127,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 - [ ] The evaluator FAILs an "isolates" claim when arms differ in scope or eligibility.
 **Files:** `code/agent/comparisons.py`, `code/evaluation/verdicts.py`, `recompute.py`, tests
 
-### - [ ] T7d (important): Evaluator decision check independent of the agent
+### - [x] T7d (important): Evaluator decision check independent of the agent
 **Description:** The evaluator re-derives the best plan itself (eligible, confirmed, within limit, objective-ranked, all caps including question caps). It FAILs when budget is left while a qualifying candidate has room (`MISSED_CANDIDATE`), when a funded pair ranks below an unfunded qualifying one (`OBJECTIVE_ORDER`), or when an excluded market is funded.
 **Acceptance criteria:**
 - [ ] (found in T7a) Calculation-coverage answer patterns are satisfied by generic template wording: full-preview calculation WARNs fell from 29 to 0 when the template changed. Require the asked-for figure itself (e.g. a structured derived field, or the specific phrase plus a number), not any percentage.

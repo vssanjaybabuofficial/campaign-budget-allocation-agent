@@ -35,23 +35,27 @@ _PCT = r"\d+(?:\.\d+)?\s*%"
 _NUMWORD = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
 _COUNT_OF = rf"\b{_NUMWORD}\s+(?:[a-z-]+\s+){{0,3}}(?:of|out of)\s+\d+\b"   # "20 of 37", "four late orders out of 23"
 
+# An answer must carry the asked-for figure in the shape the request asks for, not just any
+# percentage: generic template wording ("misses the limit at 12%") must not satisfy it.
+_VS = rf"{_PCT}[^.;]*\b(?:below|above|under|over|short of|versus|vs\.?|against)\b[^.;]*{_PCT}"
 CALCULATIONS: list[tuple[str, re.Pattern, re.Pattern]] = [
     ("per_100", re.compile(r"per \$100", re.I), re.compile(r"per \$100", re.I)),
     ("point_gap", re.compile(r"percentage[- ]point|cushion", re.I),
-     re.compile(rf"\bpoints?\b|percentage[- ]point|\bpp\b|{_PCT}[^.]*{_PCT}", re.I)),
+     re.compile(rf"\bpoints?\b|percentage[- ]point|\bpp\b|{_VS}", re.I)),
     ("stress", re.compile(r"stress-test|one additional|a second \w+ (?:inside|in)|one of the currently|were reversed", re.I),
-     re.compile(rf"(?:would|if|second|one more|one fewer|another)\b[^.]*(?:{_PCT}|\$\d)|{_PCT}[^.]*\b(?:would|instead)\b"
-                r"|\bat stake\b", re.I)),
+     re.compile(rf"(?:would|if)\b[^.]*(?:{_PCT}|\$\d)|{_PCT}[^.]*\b(?:would|instead)\b|\bat stake\b", re.I)),
     ("max_tolerable", re.compile(r"largest number|could tolerate", re.I),
      re.compile(rf"\b(?:at most|up to|tolerate|largest|maximum|no more than)\b[^.]*\d|{_COUNT_OF}", re.I)),
-    ("net_per_dollar", re.compile(r"net contribution", re.I), re.compile(r"\bnet\b[^.]*\d|\d[^.]*\bnet\b", re.I)),
-    ("share", re.compile(r"\bshare of\b", re.I), re.compile(rf"{_PCT}|{_COUNT_OF}", re.I)),
-    ("rate", re.compile(r"attendance rate|\brate if\b|translate[^.]*rates?", re.I), re.compile(rf"{_PCT}|{_COUNT_OF}", re.I)),
+    ("net_per_dollar", re.compile(r"per dollar", re.I), re.compile(r"per dollar|per \$1\b|for every dollar", re.I)),
+    ("net", re.compile(r"net contribution", re.I), re.compile(r"\bnet\b[^.]*\$\d|\$\d[^.]*\bnet\b", re.I)),
+    ("share", re.compile(r"\bshare of\b", re.I), re.compile(rf"{_COUNT_OF}|{_PCT} of\b|\bshare\b[^.]*\d", re.I)),
+    ("rate", re.compile(r"attendance rate|translate[^.]*rates?", re.I),
+     re.compile(rf"attend\w*[^.]*(?:{_PCT}|{_COUNT_OF})|(?:{_PCT}|{_COUNT_OF})[^.]*attend", re.I)),
+    ("rate_if", re.compile(r"\brate if\b", re.I), re.compile(rf"(?:would|if)\b[^.]*{_PCT}", re.I)),
     ("room", re.compile(r"still have room|could still expand|another dollar|where the unused|shortfall", re.I),
      re.compile(r"\$\d+(?:\.\d+)? more\b|\bno (?:spend )?room\b|reaches its cap"
-                r"|(?:room|short|left|remain|spare|expand|unused)[^.]*\$?\d|\$\d[^.]*(?:room|short|left|remain|spare|expand|unused)",
-                re.I)),
-    ("percentage_gap", re.compile(r"\bgap\b", re.I), re.compile(rf"\bpoints?\b|{_PCT}", re.I)),
+                r"|(?:room|short|spare|expand)[^.]*\$\d|\$\d[^.]*(?:room|short|spare|expand)", re.I)),
+    ("percentage_gap", re.compile(r"\bgap\b", re.I), re.compile(rf"\bpoints?\b|{_VS}", re.I)),
 ]
 
 

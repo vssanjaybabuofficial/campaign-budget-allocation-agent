@@ -213,3 +213,45 @@ def test_agent_case219_comparison_passes_the_evaluator(dataset_root):
     req_row, row = _full_row(dataset_root, "case_219")
     v = evaluate_row(dataset_root, req_row, row)
     assert not [f for f in v.findings if f.severity == "FAIL"], v.findings
+
+
+# --- T7d: an independent decision check -------------------------------------------------------
+
+def _fund_nothing(row, budget):
+    return {**row, "allocations_json": "[]", "unallocated_budget_usd": str(budget)}
+
+
+def test_fund_nothing_fails_when_a_qualifying_candidate_has_room(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_01")
+    v = evaluate_row(dataset_root, requests_["case_01"], _fund_nothing(row, 180))
+    assert "MISSED_CANDIDATE" in _codes(v) and v.verdict == "FAIL"
+
+
+def test_fund_nothing_is_right_when_nothing_qualifies(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_13")          # gold also funds nothing here
+    v = evaluate_row(dataset_root, requests_["case_13"], _fund_nothing(row, 200))
+    assert "MISSED_CANDIDATE" not in _codes(v)
+
+
+def test_underfunding_a_candidate_with_room_fails(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_01")
+    allocs = [dict(a, allocation_usd=50) if a["scope"]["scope_id"] == "scope_110" else a
+              for a in json.loads(row["allocations_json"])]               # $50 of the $55 ad limit
+    bad = {**row, "allocations_json": json.dumps(allocs), "unallocated_budget_usd": "20"}
+    v = evaluate_row(dataset_root, requests_["case_01"], bad)
+    assert "MISSED_CANDIDATE" in _codes(v)
+
+
+def test_gold_and_agent_rows_have_no_hard_findings(dataset_root, requests_, gold):
+    for cid, req in requests_.items():
+        for label, row in (("gold", gold[cid]), ("agent", _agent_row(dataset_root, cid))):
+            fails = [f for f in evaluate_row(dataset_root, req, row).findings if f.severity == "FAIL"]
+            assert not fails, (label, cid, fails)
+
+
+def test_template_wording_does_not_answer_a_calculation_ask(dataset_root, requests_):
+    row = _agent_row(dataset_root, "case_21")       # asks for a percentage-point cushion
+    rationale = ("Fund ad_92 in California and ad_94 in New York; each stays within the return rate limit "
+                 "(at or below 10%). Not funded: ad_91 misses the limit at 12%; ad_93 misses the limit at 15%.")
+    v = evaluate_row(dataset_root, requests_["case_21"], {**row, "rationale": rationale})
+    assert "MISSING_CALCULATION" in _codes(v)
