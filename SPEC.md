@@ -179,5 +179,5 @@ Conventions: snake_case, rounding to 2 dp happens only at output, money is in US
 - Verdict policy: **FAIL for hard breaks, WARN for soft gaps** (see Testing Strategy).
 
 ## Open Questions
-1. `gemma4:latest` and images: I assume it accepts image input through Ollama. This gets checked early, in the Starbucks slice. If it doesn't, I'll ask before pulling a vision model (e.g. `qwen2.5vl`).
-2. Treatment of `partial_window` and `projected`: I'll infer them from `window_days` versus elapsed days and from the question's wording, then calibrate against the samples.
+1. ~~`gemma4:latest` and images~~ — **settled in T6:** gemma4 reads images through Ollama (GO); no other model is needed.
+2. ~~Treatment of `partial_window` and `projected`~~ — **settled in T10.** The 37 worked samples only ever use `confirmed` and `pending`. The agent uses `projected` for one thing: a pending cohort whose request states its unresolved items and their maximum effect ("each can add at most one"). That cohort is judged on its worst case. `partial_window` is not emitted: no visible report covers only part of its stated review window at the cutoff (checked: 0 of 2,116 settled secondary reports were filed before delivery date + `window_days`; pending ones carry `settles_on`).

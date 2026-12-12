@@ -299,3 +299,19 @@ def test_evaluator_ignores_conditional_what_would_change_clauses(dataset_root):
     text = "If the guide delivery failure rate for ad_27 in United States exceeds 7%, the plan would change."
     v = evaluate_row(dataset_root, req_row, {**row, "rationale": text})
     assert "RATIONALE_CONTRADICTS_PLAN" not in {f.code for f in v.findings}
+
+
+def test_asked_for_figures_survive_an_llm_rationale_that_drops_them(dataset_root, tmp_path):
+    req = _req(dataset_root, "case_21")       # asks for each ad's percentage-point cushion
+    terse = "Fund ad_92 in California and ad_94 in New York; both stay within the return limit."
+    plan = plan_case(Dataset(dataset_root), req, client=_client(tmp_path, rationales=[terse]))
+    assert plan.meta["writer"]["source"] == "llm"
+    assert plan.rationale.startswith(terse) and "points of room" in plan.rationale
+    assert ungrounded_numbers(plan.rationale, to_row(plan), req) == set()
+
+
+def test_a_figure_without_numbers_is_still_required(dataset_root, tmp_path):
+    req = _req(dataset_root, "case_08")       # "show where the unused dollars sit today" -> "reaches its cap"
+    terse = "Fund ad_36 in Mumbai; one more return would put it at 12.5%, above the 9% limit."
+    plan = plan_case(Dataset(dataset_root), req, client=_client(tmp_path, rationales=[terse]))
+    assert "reaches its cap" in plan.rationale or "could take" in plan.rationale

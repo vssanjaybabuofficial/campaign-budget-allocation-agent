@@ -115,6 +115,28 @@ def fact_sheet(row: dict[str, str], req: Request, notes: list[str],
     }, labels or {})
 
 
+def _figures_part(template: str) -> str:
+    """The template's 'Figures: ...' sentence (a decimal point like 4.12 does not end it)."""
+    start = template.find("Figures: ")
+    if start < 0:
+        return ""
+    rest = template[start:]
+    end = re.search(r"\.(?=\s+[A-Z$]|$)", rest)
+    return rest[: end.end()] if end else rest
+
+
+def _states_figures(text: str, figures: str) -> bool:
+    """Every figure already appears in the LLM text: its quantities, or its own words when it has none."""
+    have = extract_numbers(text)
+    for part in figures.removeprefix("Figures: ").rstrip(".").split("; "):
+        nums = extract_numbers(part)
+        if nums and not nums <= have:
+            return False
+        if not nums and re.sub(r"^\S+ in [^ ]+(?: [A-Z][\w-]*)* ", "", part).lower() not in text.lower():
+            return False
+    return True
+
+
 def write_rationale(client: LLMClient | None, row: dict[str, str], req: Request, template: str,
                     notes: list[str], labels: dict[str, str] | None = None) -> tuple[str, dict[str, Any]]:
     """LLM prose that must be grounded, plainly worded and consistent with the plan; else the template."""
@@ -137,6 +159,10 @@ def write_rationale(client: LLMClient | None, row: dict[str, str], req: Request,
         style = style_problems(text) + consistency_problems(text, row, labels or {})
         if not bad and not style:
             meta["source"] = "llm"
+            figures = _figures_part(template)
+            if figures and not _states_figures(text, figures):
+                text = f"{text} {figures}"          # the asked-for figures are not optional
+                meta["figures_appended"] = True
             return text, meta
         meta["rejected"].append({"attempt": attempt, "ungrounded": sorted(bad), "style": style})
         feedback = []

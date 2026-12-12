@@ -189,7 +189,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 **Files:** `code/agent/allocator.py`, `code/agent/tools.py`, `code/agent/intent.py`, `code/tests/traps.yaml`, `code/tests/test_traps.py`
 **Scope:** M
 
-### - [ ] T10: Run all samples + calibrate
+### - [x] T10: Run all samples + calibrate
 **Description:** Run all 37 samples and go through the golden report. Fix the clusters. Settle the `partial_window` and `projected` rule and record it in SPEC.
 **Acceptance criteria:**
 - [ ] Allocations and unallocated match gold in at least 90% of the 37 samples (SPEC criterion 3), and each mismatch is explained in the eval report.
