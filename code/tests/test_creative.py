@@ -218,3 +218,43 @@ def test_opening_test_goes_on_the_clip_with_segment_data_even_if_unfunded(datase
     (rec,) = plan.creative_recommendations
     assert rec["ad_variant_id"] == "ad_13" and rec["source_id"].startswith("video-segment_")
     assert re.search(r"\d{2}:\d{2}", rec["reference"])
+
+
+# --- carousel ads: several media files in one media_path ---------------------------------------
+
+from agent.creative import ad_card, build_all, media_files, media_to_describe
+
+
+def test_media_files_splits_a_carousel():
+    assert media_files("media/a/1.jpg\nmedia/a/2.jpg\n") == ["media/a/1.jpg", "media/a/2.jpg"]
+    assert media_files("") == [] and media_files("media/v.mp4") == ["media/v.mp4"]
+
+
+def test_every_individual_file_is_described_once(dataset_root):
+    files = media_to_describe(Dataset(dataset_root))
+    assert len(files) == len(set(files)) == 88 and not any("\n" in f for f in files)
+
+
+def test_one_failing_item_does_not_stop_the_build():
+    seen = []
+
+    def builder(path):
+        seen.append(path)
+        if path == "bad.jpg":
+            raise FileNotFoundError(path)
+        return {"kind": "image"}
+
+    ok, errors = build_all(["a.jpg", "bad.jpg", "c.jpg"], builder)
+    assert seen == ["a.jpg", "bad.jpg", "c.jpg"] and ok == 2 and list(errors) == ["bad.jpg"]
+
+
+def test_carousel_card_merges_its_images(tmp_path):
+    from agent.creative import CARD_VERSION, _card_path
+    for i, detail in enumerate(["one Da Hong Pao oolong cup", "matcha cup"], start=1):
+        p = _card_path(tmp_path, f"media/x/{i}.jpg")
+        p.write_text(json.dumps({"media_path": f"media/x/{i}.jpg", "kind": "image", "visible_details": [detail],
+                                 "on_screen_text": [], "description": f"image {i}", "card_version": CARD_VERSION}))
+    card = ad_card(tmp_path, "media/x/1.jpg\nmedia/x/2.jpg")
+    assert card["kind"] == "image" and card["visible_details"] == ["image 1: one Da Hong Pao oolong cup",
+                                                                    "image 2: matcha cup"]
+    assert ad_card(tmp_path, "media/x/1.jpg")["visible_details"] == ["one Da Hong Pao oolong cup"]

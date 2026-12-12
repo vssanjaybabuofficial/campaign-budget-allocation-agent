@@ -52,21 +52,31 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_build_creatives(args: argparse.Namespace) -> int:
     """One-time, cached vision pass over the media the requests can reach."""
     from agent.creative import build_card  # noqa: PLC0415 — only this command needs ffmpeg
+    from agent.creative import build_all, media_files, media_to_describe  # noqa: PLC0415
     ds = Dataset(args.dataset)
-    sql = "SELECT DISTINCT media_path FROM ads WHERE media_path != ''"
-    params: list[str] = []
+    paths = media_to_describe(ds)
     if args.campaign:
-        sql += f" AND campaign_id IN ({','.join('?' * len(args.campaign))})"
-        params = list(args.campaign)
-    paths = [r[0] for r in ds.execute("ads", sql + " ORDER BY media_path", params)]
+        wanted: set[str] = set()
+        for cid in args.campaign:
+            for (mp,) in ds.execute("ads", "SELECT media_path FROM ads WHERE campaign_id = ?", (cid,)):
+                wanted.update(media_files(mp))
+        paths = [p for p in paths if p in wanted]
     client = LLMClient(cache_dir=args.cache_dir, model=args.model, host=args.ollama_host)
-    failed = 0
-    for i, media_path in enumerate(paths, 1):
+    done = [0]
+
+    def one(media_path: str) -> None:
         card = build_card(args.dataset, media_path, client, args.cache_dir / "creatives")
-        errors = [f for f in card.get("frames", []) if f.get("error")] + ([card] if card.get("error") else [])
-        failed += bool(errors)
-        n = len(card.get("frames", [])) or 1
-        print(f"[{i}/{len(paths)}] {media_path}: {card['kind']}, {n} view(s){' — ERRORS' if errors else ''}", file=sys.stderr)
+        done[0] += 1
+        bad = [f for f in card.get("frames", []) if f.get("error")] or ([card] if card.get("error") else [])
+        print(f"[{done[0]}/{len(paths)}] {media_path}: {card['kind']}, {len(card.get('frames', [])) or 1} view(s)"
+              f"{' — model errors, not cached' if bad else ''}", file=sys.stderr, flush=True)
+        if bad:
+            raise RuntimeError("vision model errors; card not cached")
+
+    ok, errors = build_all(paths, one)
+    failed = len(errors)
+    for path, err in errors.items():
+        print(f"FAILED {path}: {err}", file=sys.stderr)
     u = client.usage_summary()
     (args.cache_dir / "creatives").mkdir(parents=True, exist_ok=True)
     (args.cache_dir / "creatives" / "_usage.json").write_text(json.dumps(u, indent=1), encoding="utf-8")

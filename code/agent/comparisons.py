@@ -90,7 +90,8 @@ def _script(text: str) -> str | None:
 
 
 def _media_kind(path: str) -> str:
-    suffix = PurePosixPath(path).suffix.lower()
+    first = next((p.strip() for p in (path or "").split("\n") if p.strip()), "")
+    suffix = PurePosixPath(first).suffix.lower()
     return "video" if suffix in {".mp4", ".mov", ".webm"} else "image" if suffix in {".jpg", ".jpeg", ".png", ".webp"} else "none"
 
 

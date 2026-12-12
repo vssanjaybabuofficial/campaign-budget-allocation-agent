@@ -8,7 +8,7 @@ from pathlib import Path
 from agent.comparisons import analyze_comparisons, propose_test
 from agent.constraints import exclusive_options_mode, shared_caps
 from agent.derived import budget_figures, compute_derived
-from agent.creative import _COPY_ELEMENT, creative_recommendation, load_card, window
+from agent.creative import _COPY_ELEMENT, ad_card, creative_recommendation, window
 from agent.data import Dataset, Request
 from agent.intent import build_intent
 from agent.llm import LLMClient
@@ -263,7 +263,7 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
         proposal = propose_test(ev, pairs, result, intent.test_element, intent.test_change)
         if proposal:
             base = proposal["base_ad_variant_id"]
-            card = load_card(cards_dir, ev.ads[base].media_path)
+            card = ad_card(cards_dir, ev.ads[base].media_path)
             ev.tool_calls.append({"tool": "get_creative_card", "args": {"ad_id": base, "media_path": ev.ads[base].media_path},
                                   "records": int(card is not None)})
             rec = creative_recommendation(ev, base, proposal["varied"][0], intent.test_change, card)

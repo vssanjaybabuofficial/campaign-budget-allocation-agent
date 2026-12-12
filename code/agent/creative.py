@@ -59,6 +59,32 @@ def window(start_ms: int, end_ms: int) -> str:
     return f"{fmt_ts(start_ms)}–{fmt_ts(end_ms)}"
 
 
+# --- media files (an ad's media_path may hold several files, one per line: a carousel) -------
+
+def media_files(media_path: str | None) -> list[str]:
+    return [p.strip() for p in (media_path or "").split("\n") if p.strip()]
+
+
+def media_to_describe(ds) -> list[str]:
+    """Every distinct individual media file referenced by any ad, in a stable order."""
+    files: set[str] = set()
+    for (media_path,) in ds.execute("ads", "SELECT media_path FROM ads WHERE media_path != ''"):
+        files.update(media_files(media_path))
+    return sorted(files)
+
+
+def build_all(paths: list[str], builder) -> tuple[int, dict[str, str]]:
+    """Run `builder` per file; one failure is recorded and the rest still get built."""
+    ok, errors = 0, {}
+    for path in paths:
+        try:
+            builder(path)
+            ok += 1
+        except Exception as exc:  # noqa: BLE001 — isolate bad media files
+            errors[path] = f"{type(exc).__name__}: {exc}"
+    return ok, errors
+
+
 # --- frames and cards ----------------------------------------------------------------
 
 def media_duration_ms(path: Path) -> int:
@@ -95,6 +121,22 @@ def load_card(cards_dir: Path, media_path: str) -> dict[str, Any] | None:
         return None
     card = json.loads(path.read_text(encoding="utf-8"))
     return card if card.get("card_version") == CARD_VERSION else None
+
+
+def ad_card(cards_dir: Path, media_path: str | None) -> dict[str, Any] | None:
+    """The card for an ad: its single file's card, or a merged card for a carousel of images."""
+    files = media_files(media_path)
+    cards = [c for c in (load_card(cards_dir, f) for f in files) if c]
+    if not cards:
+        return None
+    if len(files) == 1:
+        return cards[0]
+    details, texts = [], []
+    for i, c in enumerate(cards, start=1):
+        details += [f"image {i}: {d}" for d in c.get("visible_details") or [c.get("description", "")] if d]
+        texts += [t for t in c.get("on_screen_text", []) if t not in texts]
+    return {"media_path": media_path, "kind": "image", "visible_details": details, "on_screen_text": texts,
+            "description": cards[0].get("description", ""), "images": len(cards), "card_version": CARD_VERSION}
 
 
 def _list(value: Any) -> list[str]:
