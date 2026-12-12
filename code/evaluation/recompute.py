@@ -34,6 +34,8 @@ class PairTruth:
     secondary_status: str
     meets_limit: bool | None
     decoy_counts: dict[str, int] = field(default_factory=dict)   # other event -> pooled count
+    sec_num: int | None = None
+    sec_den: int | None = None
 
 
 @dataclass(frozen=True)
@@ -177,8 +179,10 @@ class Truth:
             if all(isinstance(v, int) for v in vals):
                 decoys[ev] = sum(vals)
 
+        sec_num = sum(x[0] for x in secs) if s_status == "confirmed" else None
+        sec_den = sum(x[1] for x in secs) if s_status == "confirmed" else None
         return PairTruth(key[0], key[1], ids, spend, outcomes_n, p_val, p_status,
-                         s_val, s_status, meets, decoys)
+                         s_val, s_status, meets, decoys, sec_num, sec_den)
 
     def _primary_value(self, outcomes: int, spend: float, ad_id: str = "", scope_id: str = "") -> tuple[float | None, str]:
         obj = self.req.objective

@@ -163,7 +163,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 
 ## Phase 3: Breadth (all 37 samples)
 
-### - [ ] T8: Derived calculator library + intent operation selection
+### - [x] T8: Derived calculator library + intent operation selection
 **Description:** `derived.py` operations: per_100_spend, pp_cushion and gap, rate_after_extra_failures, max_numerator_within_limit, net_contribution and per-dollar, funnel_share, remaining_cap_room. The intent maps the ask to an operation and its inputs, and the results go into extra JSON fields with source IDs.
 **Acceptance criteria:**
 - [ ] Unit tests for each operation, including edge cases (zero denominator, exactly at the limit with `<=`).
@@ -179,6 +179,8 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 **Acceptance criteria:**
 - [ ] Each listed sample matches gold on allocations and unallocated.
 - [ ] A tag file (`code/tests/traps.yaml`) maps each sample to its trap types, and each trap type has at least one mutated-fixture test.
+- [ ] (from T8) Minimum-evidence rule (40 scored questions): "Require at least N confirmed outcomes before funding an unproven option". Do not fund a pair below N confirmed outcomes (define "unproven" from the data). Enforce in the allocator, the verifier and the evaluator.
+- [ ] (from T8) Worst-case bounds (2 questions, e.g. case_642): unresolved items that "can add at most one" adverse event, a worst-case rate that must meet the limit, best- and worst-case rates, and the most additional adverse events tolerable.
 - [ ] (from review) Full-budget reservation alternatives ("use at most one"; project whole outcomes = floor(price × historical outcomes per historical dollar); net = outcomes × (contribution − incentive) − price). T7b supplies the per-unit values; this item implements the reservation rule.
 - [ ] (from T4) Indivisible block bookings: 20 `ad_limits` reasons say "Signed indivisible booking … full block price … No partial placement". Book whole blocks or nothing, and use the projected-count rule stated in the question ("divide its quoted budget by the historical spend … round down").
 - [ ] (from T4) Multi-slot test quotes: mutually exclusive Standard and Accelerated slots, provisional or late quotes, and roster refreshes. Choose the largest feasible slot with a settled result by the date (case_433, the last MISSING_TEST_TIMING in the full preview).

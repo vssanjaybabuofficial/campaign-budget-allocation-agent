@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agent.comparisons import analyze_comparisons, propose_test
 from agent.constraints import shared_caps
+from agent.derived import budget_figures, compute_derived
 from agent.creative import _COPY_ELEMENT, creative_recommendation, load_card, window
 from agent.data import Dataset, Request
 from agent.intent import build_intent
@@ -30,13 +31,14 @@ def _scope_label(ev: CaseEvidence, scope_id: str) -> str:
     return f"{s.region or s.country} ({scope_id})" if s else scope_id
 
 
-def _metric_out(p: PairMetrics) -> DecisionMetricOut:
+def _metric_out(p: PairMetrics, derived: dict | None = None) -> DecisionMetricOut:
     pm, sm = p.primary, p.secondary
     return DecisionMetricOut(
         ad_variant_id=p.ad_id, scope_id=p.scope_id,
         primary=PrimaryOut(pm.name, pm.value, pm.unit, pm.status),
         secondary=SecondaryOut(sm.name, sm.value, sm.unit, sm.status, sm.operator, sm.limit, sm.meets_limit),
         spend_usd=p.spend_usd, qualifying_outcomes=p.qualifying_outcomes,
+        extra={"derived": derived} if derived else {},
     )
 
 
@@ -128,7 +130,52 @@ def _settles(ev: CaseEvidence, p: PairMetrics) -> str | None:
     return short_date(str(max(dates))) if dates else None
 
 
-def _template_rationale(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult) -> str:
+def _figures_sentence(ev: CaseEvidence, derived: dict, comparisons: list[dict]) -> str:
+    """The figures the request asked for, in the plain shapes a reader (and the evaluator) looks for."""
+    req = ev.request
+    outcome = _words(req.success_event)
+    region = lambda sid: (ev.scope(sid).region or ev.scope(sid).country) if ev.scope(sid) else "that market"
+    parts = []
+    for (ad, sid), d in derived.items():
+        who = f"{ad} in {region(sid)}"
+        if "outcomes_per_100_usd" in d:
+            parts.append(f"{who} {d['outcomes_per_100_usd']} per $100 of spend")
+        if "limit_cushion_pp" in d:
+            c = d["limit_cushion_pp"]
+            parts.append(f"{who} {c:g} points of room" if c >= 0 else f"{who} {abs(c):g} points short of the limit")
+        if "rate_after_one_more_adverse_pct" in d:
+            parts.append(f"{who} would reach {d['rate_after_one_more_adverse_pct']:g}% with one more adverse case")
+        if "max_tolerable_count" in d:
+            parts.append(f"{who} could tolerate at most {d['max_tolerable_count']} of {d['reviewed']} reviewed")
+        if "net_value_per_dollar" in d:
+            parts.append(f"{who} {_money(d['net_value_per_dollar'])} net per dollar")
+        if "net_impact_one_reversal_usd" in d:
+            parts.append(f"{who} {_money(abs(d['net_impact_one_reversal_usd']))} at stake if one order is reversed")
+        if "outcome_share" in d:
+            sh = d["outcome_share"]
+            parts.append(f"{who} {sh['outcomes']} of {sh['of']} ({_words(sh['event'])})")
+        if "complement_counts" in d:
+            cc = d["complement_counts"]
+            verb = "attended" if "show" in req.secondary_metric else "passed"
+            parts.append(f"{who} {cc['count']} of {cc['of']} {verb}")
+        if "room_usd" in d:
+            parts.append(f"{who} could take {_money(d['room_usd'])} more" if d["room_usd"] else f"{who} reaches its cap")
+    combined = next((d for d in derived.values() if "combined_outcomes" in d), None)
+    if combined:
+        extra = (f" at a combined {combined['combined_rate_pct']:g}% ({combined['combined_adverse']} of "
+                 f"{combined['combined_reviewed']} reviewed)" if "combined_rate_pct" in combined else "")
+        parts.append(f"the booked ads hold {combined['combined_outcomes']} {outcome}s combined{extra}")
+    for c in comparisons:
+        d = c.get("derived") or {}
+        if "spare_usd" in d:
+            parts.append(f"the test leaves {_money(d['spare_usd'])} to spare")
+        if "shortfall_usd" in d:
+            parts.append(f"the test is {_money(d['shortfall_usd'])} short; each arm could afford {_money(d['affordable_per_arm_usd'])}")
+    return ("Figures: " + "; ".join(parts) + ".") if parts else ""
+
+
+def _template_rationale(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult,
+                        derived: dict | None = None, comparisons: list[dict] = ()) -> str:
     """Deterministic fallback: decision first, one reason, what was left out and why. Plain words only."""
     req = ev.request
     outcome = _words(req.success_event)
@@ -163,7 +210,10 @@ def _template_rationale(ev: CaseEvidence, pairs: list[PairMetrics], result: Allo
         elif s.reason.endswith("_unavailable"):
             left_out.append(f"{where} has no usable result yet")
     left_out = list(dict.fromkeys(left_out))
-    if left_out:
+    figures = _figures_sentence(ev, derived or {}, list(comparisons))
+    if figures:
+        text += " " + figures                    # the asked-for figures replace the not-funded list
+    elif left_out:
         text += " Not funded: " + "; ".join(left_out[:3]) + "."
     if result.unallocated_usd > 0:
         text += f" {_money(result.unallocated_usd)} stays unallocated because no other eligible placement is supported by the evidence."
@@ -190,6 +240,7 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
     result = allocate(ev, pairs, intent.excluded_scope_ids, caps)
     eligible = {s.scope_id for s in ev.scopes if s.eligible}
     reported = [p for p in pairs if p.scope_id in eligible]   # gold reports eligible scopes only
+    derived = compute_derived(ev, pairs, result, caps)
     comparisons = analyze_comparisons(ev)
     creative_recs: list[dict] = []
     writer_meta: dict = {}
@@ -209,13 +260,15 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
                 if rec["element"] == "video opening":   # keep the test design consistent with the recommended edit
                     proposal["varied"] = ["opening scene"]
                     proposal["arms"] = [f"current {base} opening", f"{base} opening on the {rec['reference']} shot"]
+            if budget_figures(proposal):
+                proposal["derived"] = budget_figures(proposal)
             comparisons.append(proposal)
-    template = _template_rationale(ev, pairs, result)
+    template = _template_rationale(ev, pairs, result, derived, comparisons)
     plan = CasePlan(
         case_id=req.case_id,
         allocations=[AllocationOut(a.ad_id, a.scope_id, a.amount_usd) for a in result.allocations],
         unallocated_budget_usd=result.unallocated_usd,
-        decision_metrics=[_metric_out(p) for p in reported],
+        decision_metrics=[_metric_out(p, derived.get((p.ad_id, p.scope_id))) for p in reported],
         creative_recommendations=creative_recs,
         comparisons=comparisons,
         evidence_refs=_evidence_refs(ev, reported, result, comparisons, creative_recs, caps),

@@ -255,3 +255,11 @@ def test_template_wording_does_not_answer_a_calculation_ask(dataset_root, reques
                  "(at or below 10%). Not funded: ad_91 misses the limit at 12%; ad_93 misses the limit at 15%.")
     v = evaluate_row(dataset_root, requests_["case_21"], {**row, "rationale": rationale})
     assert "MISSING_CALCULATION" in _codes(v)
+
+
+def test_a_decimal_point_does_not_end_the_answer_sentence():
+    from evaluation.coverage import check_coverage
+    q = "The client needs net contribution from retained orders."
+    _, warns = check_coverage(q, {"comparisons_json": [], "creative_recommendations_json": []},
+                              "Fund ad_123 in New York ($155 at $785.86 net value).", set())
+    assert "MISSING_CALCULATION" not in {c for c, _ in warns}

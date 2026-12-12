@@ -145,6 +145,39 @@ def _check_missed(v: CaseVerdict, truth: Truth, allocations: list[dict], unalloc
                   f"${unallocated:g} stays unallocated")
 
 
+def _check_derived(v: CaseVerdict, truth: Truth, metrics: list[dict]) -> None:
+    """Recompute the extra figures a row reports, from the evaluator's own pair truth."""
+    pairs = truth.pairs()
+    op, limit = truth.req.operator, truth.req.limit_pct
+    worse = 1 if op in ("<=", "<") else -1
+    for m in metrics:
+        d = m.get("derived") or {}
+        p = pairs.get((m.get("ad_variant_id"), (m.get("scope") or {}).get("scope_id")))
+        if not d or p is None:
+            continue
+        expected: dict[str, Any] = {}
+        if p.outcomes is not None and p.spend_usd:
+            expected["outcomes_per_100_usd"] = round(p.outcomes / p.spend_usd * 100, 2)
+        if p.secondary_value is not None:
+            expected["limit_cushion_pp"] = round((limit - p.secondary_value) if worse > 0 else (p.secondary_value - limit), 2)
+        if p.sec_num is not None and p.sec_den:
+            expected["rate_after_one_more_adverse_pct"] = round(max(p.sec_num + worse, 0) / p.sec_den * 100, 2)
+            expected["complement_counts"] = (p.sec_den - p.sec_num, p.sec_den)
+            if op == "<=":
+                expected["max_tolerable_count"] = math.floor(limit * p.sec_den / 100 + 1e-9)
+        if truth.req.objective == "net_value" and p.primary_value is not None and p.spend_usd:
+            expected["net_value_per_dollar"] = round(p.primary_value / p.spend_usd, 2)
+        for name, reported in d.items():
+            if name not in expected:
+                continue
+            want = expected[name]
+            got = (reported.get("count"), reported.get("of")) if name == "complement_counts" and isinstance(reported, dict) else reported
+            ok = got == want if isinstance(want, tuple) else _close(got, want)
+            if not ok:
+                v.add("reasoning", "FAIL", "DERIVED_MISMATCH",
+                      f"{m.get('ad_variant_id')}/{m['scope'].get('scope_id')}: {name} reported {got}, recomputed {want}")
+
+
 def _check_reasoning(v: CaseVerdict, truth: Truth, metrics: list[dict], allocations: list[dict]) -> None:
     pairs = truth.pairs()
     reported = set()
@@ -374,6 +407,7 @@ def evaluate_row(root: Path, request_row: dict[str, str], pred_row: dict[str, st
     _check_decision(v, truth, cells["allocations_json"], unallocated)
     _check_missed(v, truth, cells["allocations_json"], unallocated)
     _check_reasoning(v, truth, cells["decision_metrics_json"], cells["allocations_json"])
+    _check_derived(v, truth, cells["decision_metrics_json"])
     _check_evidence(v, truth, cells)
     _check_comparisons(v, truth, cells)
     _check_creative(v, truth, cells)
