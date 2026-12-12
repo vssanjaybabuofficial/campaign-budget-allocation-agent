@@ -120,6 +120,11 @@ def _check_decision(v: CaseVerdict, truth: Truth, allocations: list[dict], unall
         cap = truth.scopes.get(scope_id, {}).get("max_spend_usd")
         if cap is not None and amt > cap + 1e-6:
             v.add("decision", "FAIL", "OVER_SCOPE_CAP", f"{scope_id}: {amt} > {cap}")
+    for covered_ads, cap in truth.question_shared_caps():
+        placed = sum(amt for (ad, _), amt in per_pair.items() if ad in covered_ads)
+        if placed > cap + 1e-6:
+            v.add("decision", "FAIL", "OVER_SHARED_CAP",
+                  f"{' + '.join(sorted(covered_ads))}: {placed} > shared cap {cap:g} stated in the request")
 
 
 def _check_reasoning(v: CaseVerdict, truth: Truth, metrics: list[dict], allocations: list[dict]) -> None:

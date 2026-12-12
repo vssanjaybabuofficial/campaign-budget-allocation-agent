@@ -105,7 +105,7 @@ Test command used everywhere: `.venv/bin/python -m pytest code/tests -q`
 
 Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 2; findings 1–3 were reproduced independently. Every fix adds a failing test first, and the evaluator gets its own independent check so it can catch the issue without sharing the agent's assumptions.
 
-### - [ ] T7a (critical): Enforce shared caps stated in the question
+### - [x] T7a (critical): Enforce shared caps stated in the question
 **Description:** 18 questions state "The shared cap covers ad_X and ad_Y together", with dated cap values. Use the latest value effective on or before `as_of`, and enforce it in the allocator, the verifier (`OVER_SHARED_CAP`) and the evaluator (independent parser, FAIL).
 **Acceptance criteria:**
 - [ ] case_82 allocates at most $110 across ad_135 and ad_136 (it was $125). No row in the full preview exceeds a stated shared cap.
@@ -130,6 +130,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 ### - [ ] T7d (important): Evaluator decision check independent of the agent
 **Description:** The evaluator re-derives the best plan itself (eligible, confirmed, within limit, objective-ranked, all caps including question caps). It FAILs when budget is left while a qualifying candidate has room (`MISSED_CANDIDATE`), when a funded pair ranks below an unfunded qualifying one (`OBJECTIVE_ORDER`), or when an excluded market is funded.
 **Acceptance criteria:**
+- [ ] (found in T7a) Calculation-coverage answer patterns are satisfied by generic template wording: full-preview calculation WARNs fell from 29 to 0 when the template changed. Require the asked-for figure itself (e.g. a structured derived field, or the specific phrase plus a number), not any percentage.
 - [ ] A synthetic "fund nothing" row FAILs wherever a qualifying candidate exists. The gold sample rows still PASS (0 FAIL).
 **Files:** `code/evaluation/recompute.py`, `verdicts.py`, tests
 

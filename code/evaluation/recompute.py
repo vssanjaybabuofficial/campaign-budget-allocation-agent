@@ -62,6 +62,7 @@ class Req:
 class Truth:
     def __init__(self, root: Path, request_row: dict[str, str]):
         self.req = Req.from_row(request_row)
+        self.question = request_row.get("question", "")
         self.root = Path(root)
         self.con = sqlite3.connect("file::memory:", uri=True)
         self.con.row_factory = sqlite3.Row
@@ -184,6 +185,27 @@ class Truth:
 
     def primary_value_with(self, outcomes: int, spend: float) -> float | None:
         return self._primary_value(outcomes, spend)[0]
+
+    # -- caps stated in the request text (own parser; not shared with the agent) --
+    def question_shared_caps(self) -> list[tuple[set[str], float]]:
+        """[(covered ad ids, cap in force at as_of)] from 'shared cap covers ... together' statements."""
+        question = self.question
+        sentences = [s.strip() for s in question.replace("\n", " ").split(". ")]
+        covered: set[str] = set()
+        for sentence in sentences:
+            if "shared cap covers" in sentence.lower() and "together" in sentence.lower():
+                covered = {tok.strip(",.") for tok in sentence.split() if tok.strip(",.").startswith("ad_")}
+        if not covered:
+            return []
+        best: tuple[str, float] | None = None
+        for sentence in sentences:
+            low = sentence.lower()
+            if "shared cap" in low and "effective on" in low and "$" in sentence:
+                when = low.split("effective on", 1)[1].split()[0]
+                amount = float(sentence.split("$", 1)[1].split()[0].rstrip(".,"))
+                if when <= self.req.as_of and (best is None or when > best[0]):
+                    best = (when, amount)
+        return [(covered, best[1])] if best else []
 
     # -- caps --------------------------------------------------------------------
     def ad_limit_usd(self, scope_id: str, ad_id: str) -> float:

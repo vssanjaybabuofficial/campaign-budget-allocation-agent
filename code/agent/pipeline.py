@@ -6,6 +6,7 @@ import dataclasses
 from pathlib import Path
 
 from agent.comparisons import analyze_comparisons, propose_test
+from agent.constraints import shared_caps
 from agent.creative import _COPY_ELEMENT, creative_recommendation, load_card, window
 from agent.data import Dataset, Request
 from agent.intent import build_intent
@@ -39,10 +40,11 @@ def _metric_out(p: PairMetrics) -> DecisionMetricOut:
 
 
 def _evidence_refs(ev: CaseEvidence, pairs: list[PairMetrics], result: AllocationResult,
-                   comparisons: list[dict] = (), creative_recs: list[dict] = ()) -> list[EvidenceRef]:
+                   comparisons: list[dict] = (), creative_recs: list[dict] = (), caps=()) -> list[EvidenceRef]:
     req = ev.request
+    cap_note = "".join(f"; shared cap {_money(c.cap_usd)} on {c.label} (effective {c.effective_on})" for c in caps)
     refs = [EvidenceRef(req.case_id, f"${req.budget_usd:g} budget; {req.secondary_metric} "
-                                     f"{req.secondary_operator} {req.secondary_limit_pct:g}%")]
+                                     f"{req.secondary_operator} {req.secondary_limit_pct:g}%{cap_note}")]
     seen = {req.case_id}
 
     def add(sid: str, detail: str) -> None:
@@ -178,7 +180,8 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
     ev = gather_evidence(ds, req)
     intent = build_intent(ev, client)
     pairs = compute_pair_metrics(ev)
-    result = allocate(ev, pairs, intent.excluded_scope_ids)
+    caps = shared_caps(req)
+    result = allocate(ev, pairs, intent.excluded_scope_ids, caps)
     eligible = {s.scope_id for s in ev.scopes if s.eligible}
     reported = [p for p in pairs if p.scope_id in eligible]   # gold reports eligible scopes only
     comparisons = analyze_comparisons(ev)
@@ -209,7 +212,7 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
         decision_metrics=[_metric_out(p) for p in reported],
         creative_recommendations=creative_recs,
         comparisons=comparisons,
-        evidence_refs=_evidence_refs(ev, reported, result, comparisons, creative_recs),
+        evidence_refs=_evidence_refs(ev, reported, result, comparisons, creative_recs, caps),
         rationale=template,
     )
     # The writer sees only the verified plan; it can change the prose, nothing else.

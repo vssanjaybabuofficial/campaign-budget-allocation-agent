@@ -2,7 +2,7 @@
 
 A plan that returns any violation must not be written. Codes:
 OVER_BUDGET, UNALLOCATED_MISMATCH, NON_INTEGER_ALLOCATION, NEGATIVE_ALLOCATION,
-SCOPE_NOT_IN_CASE, SCOPE_INELIGIBLE, SCOPE_EXCLUDED, OVER_SCOPE_CAP, OVER_AD_LIMIT,
+SCOPE_NOT_IN_CASE, SCOPE_INELIGIBLE, SCOPE_EXCLUDED, OVER_SCOPE_CAP, OVER_AD_LIMIT, OVER_SHARED_CAP,
 PRIMARY_NOT_CONFIRMED, SECONDARY_NOT_MET, UNKNOWN_SOURCE, METRIC_MISMATCH, UNGROUNDED_NUMBER.
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from agent.allocator import _ad_limit_usd, candidate_reason
+from agent.constraints import shared_caps
 from agent.metrics import compute_pair_metrics
 from agent.schema import CasePlan, to_row
 from agent.writer import ungrounded_numbers
@@ -102,6 +103,13 @@ def verify_plan(ev: CaseEvidence, plan: CasePlan, excluded_scope_ids: Iterable[s
         cap = scopes[scope_id].max_spend_usd if scope_id in scopes else None
         if cap is not None and amount > cap + EPS:
             out.append(Violation("OVER_SCOPE_CAP", f"{scope_id}: {amount} > {cap}"))
+
+    # -- caps stated in the request text bind exactly like database caps --
+    for cap in shared_caps(ev.request):
+        covered = sum(a.allocation_usd for a in plan.allocations if a.ad_variant_id in cap.ad_ids)
+        if covered > cap.cap_usd + EPS:
+            out.append(Violation("OVER_SHARED_CAP", f"{cap.label}: {covered} > shared cap {cap.cap_usd:g} "
+                                                    f"(effective {cap.effective_on})"))
 
     # -- citations must be visible at the cutoff --
     visible = visible_source_ids(ev)
