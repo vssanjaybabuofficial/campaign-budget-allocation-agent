@@ -44,7 +44,8 @@ def _num(x: float | None) -> float | int | None:
 
 
 def _money(x: float) -> str:
-    return f"${_num(x)}"
+    sign, v = ("-" if x < 0 else ""), _num(abs(x))
+    return f"{sign}${v:,}" if isinstance(v, int) else f"{sign}${v:,.2f}"
 
 
 def _pct(x: float) -> str:
@@ -288,8 +289,15 @@ def _resolve_date(text: str, as_of: date) -> date | None:
     m = re.search(r"\b(" + "|".join(MONTHS) + r")\s+(\d{1,2})\b", text, re.I)
     if not m:
         return None
-    d = date(as_of.year, MONTHS[m.group(1).lower()], int(m.group(2)))
-    return date(d.year + 1, d.month, d.day) if d < as_of - timedelta(days=31) else d
+    month, day = MONTHS[m.group(1).lower()], int(m.group(2))
+    for year in range(as_of.year, as_of.year + 5):          # Feb 29 resolves to the next leap year
+        try:
+            d = date(year, month, day)
+        except ValueError:
+            continue
+        if d >= as_of - timedelta(days=31):
+            return d
+    return None
 
 
 _PER_ARM = re.compile(r"\$(\d+(?:\.\d+)?)(?:\s+of media)?\s*(?:for each|per|-per-)[ -]?arm", re.I)

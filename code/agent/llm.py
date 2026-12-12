@@ -117,13 +117,17 @@ class LLMClient:
         return result
 
     def usage_summary(self) -> dict[str, Any]:
-        """Billed tokens only count calls that reached the model; cached calls cost nothing."""
+        """Billed tokens count calls that reached the model; cached calls are reported separately."""
         def agg(records: list[CallRecord]) -> dict[str, int]:
             billed = [r for r in records if not r.cached]
-            return {"calls": len(records), "cached_calls": len(records) - len(billed),
+            cached = [r for r in records if r.cached]
+            return {"calls": len(records), "cached_calls": len(cached),
                     "failed_calls": sum(1 for r in records if r.error),
                     "prompt_tokens": sum(r.prompt_tokens for r in billed),
-                    "completion_tokens": sum(r.completion_tokens for r in billed)}
+                    "completion_tokens": sum(r.completion_tokens for r in billed),
+                    # tokens the cached answers originally cost (reported separately, not billed this run)
+                    "cached_prompt_tokens": sum(r.prompt_tokens for r in cached),
+                    "cached_completion_tokens": sum(r.completion_tokens for r in cached)}
         by_purpose: dict[str, list[CallRecord]] = defaultdict(list)
         for r in self.calls:
             by_purpose[r.purpose].append(r)

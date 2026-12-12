@@ -146,7 +146,7 @@ Source: a code-review subagent read main..feat/campaign-agent before Checkpoint 
 - [ ] case_433 does not vary the CTA. The template cases (55, 83, 109, 124, 232) test the named ad or explain why no test applies. No placeholder remains in the full preview.
 **Files:** `code/agent/comparisons.py`, `intent.py`, tests
 
-### - [ ] T7g (minor): Robustness fixes
+### - [x] T7g (minor): Robustness fixes
 **Description:**
 - A row the verifier blocks is emitted as a safe zero-allocation row instead of being dropped, so there is still one row per case.
 - The usage summary reports cached-call tokens separately.

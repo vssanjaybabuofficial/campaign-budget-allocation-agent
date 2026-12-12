@@ -14,7 +14,7 @@ sys.path.insert(0, str(CODE_DIR))
 
 from agent.data import Dataset, load_requests  # noqa: E402
 from agent.llm import DEFAULT_HOST, DEFAULT_MODEL, LLMClient  # noqa: E402
-from agent.pipeline import plan_case  # noqa: E402
+from agent.pipeline import plan_case, safe_plan  # noqa: E402
 from agent.schema import HEADER, to_row  # noqa: E402
 from agent.tools import gather_evidence  # noqa: E402
 from agent.trace import write_trace  # noqa: E402
@@ -40,13 +40,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         plan = plan_case(ds, req, client=client)
         ev = gather_evidence(ds, req)
         violations = verify_plan(ev, plan, excluded_scope_ids=plan.meta["intent"]["excluded_scope_ids"])
-        row = None if violations else to_row(plan)
-        write_trace(args.traces_dir, req, ev, plan, row, violations)
         if violations:
+            # Never drop a case: write a safe zero-allocation row that says why the plan was withheld.
             failures += 1
             for v in violations:
                 print(f"{req.case_id} {v.code}: {v.detail}", file=sys.stderr)
-            continue
+            plan = safe_plan(req, [f"{v.code}: {v.detail}" for v in violations])
+        row = to_row(plan)
+        write_trace(args.traces_dir, req, ev, plan, row, violations)
         rows.append(row)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -54,7 +55,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         writer = csv.DictWriter(fh, fieldnames=HEADER, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    print(f"wrote {len(rows)} rows to {args.out} ({failures} blocked by verifier)", file=sys.stderr)
+    print(f"wrote {len(rows)} rows to {args.out} ({failures} withheld by the verifier as safe zero rows)", file=sys.stderr)
     if client:
         u = client.usage_summary()
         print(f"llm {u['model']}: {u['calls']} calls ({u['cached_calls']} cached, {u['failed_calls']} failed), "

@@ -69,7 +69,7 @@ class Truth:
         self.con.row_factory = sqlite3.Row
         for db in DBS:
             path = (Path(root) / f"{db}.sqlite").resolve()
-            self.con.execute(f"ATTACH DATABASE 'file:{path}?mode=ro' AS {db}")
+            self.con.execute(f"ATTACH DATABASE ? AS {db}", (f"file:{path}?mode=ro",))   # db is a fixed name
         self.scopes = {r["scope_id"]: dict(r) for r in self._q(
             "SELECT * FROM case_scopes.case_scopes WHERE case_id = ?", self.req.case_id)}
         self._pairs: dict[tuple[str, str], PairTruth] | None = None

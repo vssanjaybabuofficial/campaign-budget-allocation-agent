@@ -21,7 +21,8 @@ from agent.writer import fact_sheet, refine_copy_edit, short_date, write_rationa
 
 
 def _money(x: float) -> str:
-    return f"${x:,.0f}" if float(x).is_integer() else f"${x:,.2f}"
+    sign, x = ("-" if x < 0 else ""), abs(x)
+    return f"{sign}${x:,.0f}" if float(x).is_integer() else f"{sign}${x:,.2f}"
 
 
 def _scope_label(ev: CaseEvidence, scope_id: str) -> str:
@@ -229,3 +230,16 @@ def plan_case(ds: Dataset, req: Request, *, client: LLMClient | None = None,
         "intent": intent.to_dict(), "tool_calls": ev.tool_calls, "writer": writer_meta,
         "fact_sheet": fact_sheet(row, req, [template], labels),
         "llm_calls": client.records_since(calls_before) if client else []})
+
+
+def safe_plan(req: Request, problems: list[str]) -> CasePlan:
+    """What to write when the verifier blocks a plan: commit nothing, say why, keep one row per case."""
+    codes = sorted({p.split(":")[0] for p in problems})
+    return CasePlan(
+        case_id=req.case_id, allocations=[], unallocated_budget_usd=req.budget_usd, decision_metrics=[],
+        creative_recommendations=[], comparisons=[],
+        evidence_refs=[EvidenceRef(req.case_id, f"plan withheld by the verifier ({', '.join(codes)})")],
+        rationale=(f"Plan withheld: the automatic checks found a problem ({', '.join(c.replace('_', ' ').lower() for c in codes)}), "
+                   f"so none of the {_money(req.budget_usd)} is committed until it is resolved."),
+        meta={"withheld": problems},
+    )
