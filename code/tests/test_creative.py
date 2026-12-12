@@ -258,3 +258,45 @@ def test_carousel_card_merges_its_images(tmp_path):
     assert card["kind"] == "image" and card["visible_details"] == ["image 1: one Da Hong Pao oolong cup",
                                                                     "image 2: matcha cup"]
     assert ad_card(tmp_path, "media/x/1.jpg")["visible_details"] == ["one Da Hong Pao oolong cup"]
+
+
+class RejectsOriginalImage:
+    """Ollama answers HTTP 400 for some progressive JPEGs; a re-encoded copy is accepted."""
+    def __init__(self, original_b64):
+        self.calls, self.original = [], original_b64
+
+    def __call__(self, payload):
+        self.calls.append(payload)
+        if payload["messages"][1]["images"][0] == self.original:
+            raise RuntimeError("HTTP Error 400: Bad Request")
+        return {"message": {"content": json.dumps({"on_screen_text": ["OK"], "subjects": [], "visible_details": [],
+                                                   "description": "re-encoded"})},
+                "prompt_eval_count": 10, "eval_count": 5}
+
+
+def test_image_rejected_by_the_model_is_re_encoded_and_retried(dataset_root, tmp_path):
+    import base64
+    t = RejectsOriginalImage(base64.b64encode((dataset_root / IMAGE).read_bytes()).decode("ascii"))
+    card = build_card(dataset_root, IMAGE, LLMClient(cache_dir=tmp_path / "llm", transport=t), tmp_path / "cards")
+    assert len(t.calls) == 2 and not card.get("error")
+    assert card["on_screen_text"] == ["OK"] and load_card(tmp_path / "cards", IMAGE) == card
+
+
+def test_card_records_its_model_usage_even_when_the_llm_answer_was_cached(dataset_root, tmp_path):
+    t = FakeTransport(json.dumps({"on_screen_text": [], "subjects": [], "visible_details": [], "description": "x"}),
+                      prompt_tokens=300, completion_tokens=20)
+    client = LLMClient(cache_dir=tmp_path / "llm", transport=t)
+    first = build_card(dataset_root, IMAGE, client, tmp_path / "cards_a")
+    again = build_card(dataset_root, IMAGE, client, tmp_path / "cards_b")   # LLM cache hit, new card dir
+    assert first["llm_usage"] == again["llm_usage"] == {"calls": 1, "prompt_tokens": 300, "completion_tokens": 20}
+
+
+def test_preprocessing_usage_sums_every_card_not_just_this_run(dataset_root, tmp_path):
+    from agent.creative import preprocessing_usage
+    t = FakeTransport(json.dumps({"on_screen_text": [], "subjects": [], "visible_details": [], "description": "x"}),
+                      prompt_tokens=300, completion_tokens=20)
+    client = LLMClient(cache_dir=tmp_path / "llm", transport=t)
+    build_card(dataset_root, IMAGE, client, tmp_path / "cards")
+    build_card(dataset_root, IMAGE, client, tmp_path / "cards")   # card cache hit: no new calls
+    u = preprocessing_usage(tmp_path / "cards", model="gemma4:latest")
+    assert (u["media_files"], u["calls"], u["prompt_tokens"], u["completion_tokens"]) == (1, 1, 300, 20)

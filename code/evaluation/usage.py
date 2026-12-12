@@ -95,7 +95,7 @@ def render_usage(u: dict[str, Any]) -> str:
     if pre:
         total = pre["prompt_tokens"] + pre["completion_tokens"]
         lines += ["## Creative cards (one-time preprocessing)", "",
-                  "Vision descriptions of the 80 distinct media files (one frame per second of each video, one per "
+                  f"Vision descriptions of the {pre.get('media_files', '-')} distinct media files (one frame per second of each video, one per "
                   "image), built once before the run and cached; the run only reads them.", "",
                   "| Item | Value |", "| --- | --- |",
                   f"| Model | {pre.get('model', '-')} |", f"| Model calls | {_n(pre['calls'])} |",

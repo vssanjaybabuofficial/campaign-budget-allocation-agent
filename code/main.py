@@ -52,7 +52,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_build_creatives(args: argparse.Namespace) -> int:
     """One-time, cached vision pass over the media the requests can reach."""
     from agent.creative import build_card  # noqa: PLC0415 — only this command needs ffmpeg
-    from agent.creative import build_all, media_files, media_to_describe  # noqa: PLC0415
+    from agent.creative import build_all, media_files, media_to_describe, preprocessing_usage  # noqa: PLC0415
     ds = Dataset(args.dataset)
     paths = media_to_describe(ds)
     if args.campaign:
@@ -79,7 +79,8 @@ def cmd_build_creatives(args: argparse.Namespace) -> int:
         print(f"FAILED {path}: {err}", file=sys.stderr)
     u = client.usage_summary()
     (args.cache_dir / "creatives").mkdir(parents=True, exist_ok=True)
-    (args.cache_dir / "creatives" / "_usage.json").write_text(json.dumps(u, indent=1), encoding="utf-8")
+    total = preprocessing_usage(args.cache_dir / "creatives", model=client.model)
+    (args.cache_dir / "creatives" / "_usage.json").write_text(json.dumps(total, indent=1), encoding="utf-8")
     print(f"cards: {len(paths) - failed} ok, {failed} with errors (not cached); llm {u['calls']} calls "
           f"({u['cached_calls']} cached), {u['prompt_tokens']} prompt + {u['completion_tokens']} completion tokens",
           file=sys.stderr)

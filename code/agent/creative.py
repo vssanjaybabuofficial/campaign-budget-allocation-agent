@@ -27,7 +27,7 @@ from typing import Any
 from agent.llm import LLMClient
 from agent.tools import CaseEvidence
 
-CARD_VERSION = 1
+CARD_VERSION = 2   # 2: each card records the model usage it took to build
 VIDEO_SUFFIXES = {".mp4", ".mov", ".webm"}
 
 _FRAME_SYSTEM = "You describe frames of advertising videos and images. Return JSON only. Report only what is visible."
@@ -147,6 +147,7 @@ def build_card(dataset_root: Path, media_path: str, client: LLMClient, cards_dir
     cached = load_card(cards_dir, media_path)
     if cached is not None:
         return cached
+    first_call = len(client.calls)
     src = Path(dataset_root) / media_path
     if src.suffix.lower() in VIDEO_SUFFIXES:
         duration = media_duration_ms(src)
@@ -166,16 +167,39 @@ def build_card(dataset_root: Path, media_path: str, client: LLMClient, cards_dir
         card = {"media_path": media_path, "kind": "video", "duration_ms": duration, "frames": frames}
     else:
         r = client.chat_json(_FRAME_SYSTEM, _IMAGE_PROMPT, images=[src], purpose="creative")
+        if r.error and "400" in r.error:   # the model rejects some progressive JPEGs: retry a re-encoded copy
+            with tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp) / "reencoded.jpg"
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), str(copy)],
+                               check=False, capture_output=True)
+                if copy.exists() and copy.stat().st_size > 0:
+                    r = client.chat_json(_FRAME_SYSTEM, _IMAGE_PROMPT, images=[copy], purpose="creative")
         d = r.data or {}
         card = {"media_path": media_path, "kind": "image", "on_screen_text": _list(d.get("on_screen_text")),
                 "subjects": _list(d.get("subjects")), "visible_details": _list(d.get("visible_details")),
                 "description": str(d.get("description") or ""), "error": r.error}
-    card.update({"card_version": CARD_VERSION, "model": client.model})
+    used = [r for r in client.calls[first_call:] if not r.error]   # cached answers count at their original cost
+    card.update({"card_version": CARD_VERSION, "model": client.model,
+                 "llm_usage": {"calls": len(used), "prompt_tokens": sum(r.prompt_tokens for r in used),
+                               "completion_tokens": sum(r.completion_tokens for r in used)}})
     path = _card_path(cards_dir, media_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if not any(f.get("error") for f in card.get("frames", [])) and not card.get("error"):
         path.write_text(json.dumps(card, ensure_ascii=False, indent=1), encoding="utf-8")   # never cache a failed read
     return card
+
+
+def preprocessing_usage(cards_dir: Path, model: str) -> dict[str, Any]:
+    """Model usage of the whole card set, summed from the cards themselves, so a re-run that only reads cached
+    cards still reports what building them cost."""
+    cards = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(cards_dir).glob("*.json"))
+             if not p.name.startswith("_")]
+    cards = [c for c in cards if c.get("card_version") == CARD_VERSION]
+    usage = [c.get("llm_usage") or {} for c in cards]
+    return {"provider": "Ollama (local)", "model": model, "media_files": len(cards),
+            "calls": sum(u.get("calls", 0) for u in usage),
+            "prompt_tokens": sum(u.get("prompt_tokens", 0) for u in usage),
+            "completion_tokens": sum(u.get("completion_tokens", 0) for u in usage)}
 
 
 # --- segment engagement ---------------------------------------------------------------
